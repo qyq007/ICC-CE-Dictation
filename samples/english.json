@@ -1,0 +1,30 @@
+{
+  "name": "八年级英语 Unit 1",
+  "subject": "english",
+  "language": "en-US",
+  "description": "英语词库示例。text 是要听写的英文，translation 是中文释义，hint 可写词性。",
+  "items": [
+    { "text": "anyone", "translation": "任何人", "hint": "pron." },
+    { "text": "anywhere", "translation": "任何地方", "hint": "adv." },
+    { "text": "wonderful", "translation": "精彩的；绝妙的", "hint": "adj." },
+    { "text": "few", "translation": "不多；很少", "hint": "adj." },
+    { "text": "most", "translation": "大多数；最多", "hint": "adj." },
+    { "text": "something", "translation": "某事；某物", "hint": "pron." },
+    { "text": "nothing", "translation": "没有什么", "hint": "pron." },
+    { "text": "everyone", "translation": "每人；人人", "hint": "pron." },
+    { "text": "myself", "translation": "我自己", "hint": "pron." },
+    { "text": "yourself", "translation": "你自己", "hint": "pron." },
+    { "text": "hen", "translation": "母鸡", "hint": "n." },
+    { "text": "bicycle", "translation": "自行车", "hint": "n." },
+    { "text": "building", "translation": "建筑物", "hint": "n." },
+    { "text": "trader", "translation": "商人", "hint": "n." },
+    { "text": "difference", "translation": "差别；不同", "hint": "n." },
+    { "text": "umbrella", "translation": "雨伞", "hint": "n." },
+    { "text": "activity", "translation": "活动", "hint": "n." },
+    { "text": "decide", "translation": "决定；选定", "hint": "v." },
+    { "text": "wait", "translation": "等待；等候", "hint": "v." },
+    { "text": "wonder", "translation": "想知道；惊奇", "hint": "v." },
+    { "text": "take part in", "translation": "参加；参与", "hint": "短语" },
+    { "text": "because of", "translation": "因为；由于", "hint": "短语" }
+  ]
+}

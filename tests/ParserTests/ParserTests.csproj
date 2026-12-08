@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <Nullable>disable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <RootNamespace>ParserTests</RootNamespace>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+  </PropertyGroup>
+
+  <!-- 直接编译插件里的纯逻辑文件，保证测试的就是发布的那份代码 -->
+  <ItemGroup>
+    <Compile Include="Program.cs" />
+    <Compile Include="..\..\src\IccCeDictation\Models\WordEntry.cs" Link="Models\WordEntry.cs" />
+    <Compile Include="..\..\src\IccCeDictation\Models\WordBook.cs" Link="Models\WordBook.cs" />
+    <Compile Include="..\..\src\IccCeDictation\Models\DictationSettings.cs" Link="Models\DictationSettings.cs" />
+    <Compile Include="..\..\src\IccCeDictation\Services\TextLineParser.cs" Link="Services\TextLineParser.cs" />
+    <Compile Include="..\..\src\IccCeDictation\Services\DocumentImporter.cs" Link="Services\DocumentImporter.cs" />
+    <Compile Include="..\..\src\IccCeDictation\Services\WordBookStore.cs" Link="Services\WordBookStore.cs" />
+    <Compile Include="..\..\src\IccCeDictation\Services\DictationEngine.cs" Link="Services\DictationEngine.cs" />
+  </ItemGroup>
+
+</Project>

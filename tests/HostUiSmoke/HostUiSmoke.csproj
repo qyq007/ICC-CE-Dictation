@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <Nullable>disable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <RootNamespace>HostUiSmoke</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="InkCanvas.PluginSdk" Version="1.8.1.2-g3906bd6d9a" PrivateAssets="all" />
+    <PackageReference Include="InkCanvas.Controls" Version="1.8.1.2-g3906bd6d9a" PrivateAssets="all" />
+  </ItemGroup>
+
+  <!-- 编译插件的全部源码，包括依赖 InkCanvas.Controls 的入口类 -->
+  <ItemGroup>
+    <Compile Include="Program.cs" />
+    <Compile Include="..\..\src\IccCeDictation\*.cs" LinkBase="Plugin" />
+    <Compile Include="..\..\src\IccCeDictation\Models\*.cs" LinkBase="Models" />
+    <Compile Include="..\..\src\IccCeDictation\Services\*.cs" LinkBase="Services" />
+    <Compile Include="..\..\src\IccCeDictation\Views\*.cs" LinkBase="Views" />
+  </ItemGroup>
+
+</Project>

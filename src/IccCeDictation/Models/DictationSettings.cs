@@ -1,0 +1,107 @@
+using System;
+
+namespace IccCeDictation.Models
+{
+    /// <summary>单个学科的配置：词库文件 + 语言 + 显示名。</summary>
+    public sealed class SubjectSetting
+    {
+        /// <summary>学科显示名，例如 "英语" / "语文"。</summary>
+        public string DisplayName { get; set; } = "";
+
+        /// <summary>该学科默认语音语言，用于挑选本地 TTS 声音：en-US / zh-CN。</summary>
+        public string Language { get; set; } = "";
+
+        /// <summary>词库 json 路径。相对路径相对于插件配置目录。</summary>
+        public string SourcePath { get; set; } = "";
+    }
+
+    /// <summary>插件设置，持久化在插件配置目录的 dictation.settings.json。</summary>
+    public sealed class DictationSettings
+    {
+        /// <summary>当前学科：english / chinese。</summary>
+        public string ActiveSubject { get; set; } = "english";
+
+        public SubjectSetting English { get; set; } = new SubjectSetting
+        {
+            DisplayName = "英语",
+            Language = "en-US",
+            SourcePath = "words/english.json"
+        };
+
+        public SubjectSetting Chinese { get; set; } = new SubjectSetting
+        {
+            DisplayName = "语文",
+            Language = "zh-CN",
+            SourcePath = "words/chinese.json"
+        };
+
+        /// <summary>随机顺序听写。</summary>
+        public bool RandomOrder { get; set; } = true;
+
+        /// <summary>是否在面板上显示文字（关闭时只报不显示，学生盲听）。</summary>
+        public bool ShowText { get; set; }
+
+        /// <summary>读完一个词后自动跳到下一个。</summary>
+        public bool AutoAdvance { get; set; } = true;
+
+        /// <summary>自动跳词间隔（秒）。</summary>
+        public int IntervalSeconds { get; set; } = 4;
+
+        /// <summary>每个词朗读遍数。</summary>
+        public int RepeatCount { get; set; } = 1;
+
+        /// <summary>语速，SAPI 范围 -10 ~ 10。</summary>
+        public int Rate { get; set; }
+
+        /// <summary>音量 0 ~ 100。</summary>
+        public int Volume { get; set; } = 100;
+
+        /// <summary>报读内容：text=原文，translation=释义。</summary>
+        public string PromptMode { get; set; } = "text";
+
+        /// <summary>中文语音（按 SAPI 语音描述匹配，留空则自动选第一个中文语音）。</summary>
+        public string VoiceChinese { get; set; } = "";
+
+        /// <summary>英文语音。</summary>
+        public string VoiceEnglish { get; set; } = "";
+
+        /// <summary>取指定学科的配置。</summary>
+        public SubjectSetting GetSubject(string key)
+        {
+            return string.Equals(key, "chinese", StringComparison.OrdinalIgnoreCase) ? Chinese : English;
+        }
+
+        /// <summary>取当前学科的配置。</summary>
+        public SubjectSetting GetActiveSubject()
+        {
+            return GetSubject(ActiveSubject);
+        }
+
+        /// <summary>补齐缺失字段，避免旧配置文件反序列化后出现 null。</summary>
+        public void Normalize()
+        {
+            if (English == null)
+                English = new SubjectSetting { DisplayName = "英语", Language = "en-US", SourcePath = "words/english.json" };
+            if (Chinese == null)
+                Chinese = new SubjectSetting { DisplayName = "语文", Language = "zh-CN", SourcePath = "words/chinese.json" };
+            if (string.IsNullOrWhiteSpace(English.DisplayName)) English.DisplayName = "英语";
+            if (string.IsNullOrWhiteSpace(Chinese.DisplayName)) Chinese.DisplayName = "语文";
+            if (string.IsNullOrWhiteSpace(English.Language)) English.Language = "en-US";
+            if (string.IsNullOrWhiteSpace(Chinese.Language)) Chinese.Language = "zh-CN";
+            if (string.IsNullOrWhiteSpace(English.SourcePath)) English.SourcePath = "words/english.json";
+            if (string.IsNullOrWhiteSpace(Chinese.SourcePath)) Chinese.SourcePath = "words/chinese.json";
+            if (!string.Equals(ActiveSubject, "chinese", StringComparison.OrdinalIgnoreCase))
+                ActiveSubject = "english";
+            if (!string.Equals(PromptMode, "translation", StringComparison.OrdinalIgnoreCase))
+                PromptMode = "text";
+            if (IntervalSeconds < 1) IntervalSeconds = 1;
+            if (IntervalSeconds > 60) IntervalSeconds = 60;
+            if (RepeatCount < 1) RepeatCount = 1;
+            if (RepeatCount > 3) RepeatCount = 3;
+            if (Rate < -10) Rate = -10;
+            if (Rate > 10) Rate = 10;
+            if (Volume < 0) Volume = 0;
+            if (Volume > 100) Volume = 100;
+        }
+    }
+}

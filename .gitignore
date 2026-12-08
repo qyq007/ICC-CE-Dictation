@@ -1,0 +1,16 @@
+# 构建产物
+bin/
+obj/
+dist/
+icpx/
+
+# 测试输出
+tests/**/shots/
+tests/**/bin/
+tests/**/obj/
+
+# IDE
+.vs/
+.idea/
+*.user
+*.suo

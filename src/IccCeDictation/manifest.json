@@ -1,0 +1,15 @@
+{
+  "Id": "com.iccce.dictation",
+  "Name": "听写助手",
+  "Version": "1.0.0",
+  "Description": "语文 / 英语听写：分学科词库（JSON）、本地语音合成朗读、随机顺序、docx / txt 自动导入、可选显示文字",
+  "Author": "ICC-CE Dictation",
+  "EntranceAssembly": "IccCeDictation.dll",
+  "ApiVersion": "1.0.0",
+  "MinHostVersion": "1.7.18",
+  "Url": "",
+  "SourceUrl": "",
+  "License": "MIT",
+  "Tags": ["听写", "语文", "英语", "TTS", "课堂工具"],
+  "Permissions": ["FileSystem", "Settings"]
+}

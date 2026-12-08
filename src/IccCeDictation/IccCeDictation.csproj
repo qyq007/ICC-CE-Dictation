@@ -1,0 +1,54 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    语文 / 英语听写插件（ICC-CE 插件）
+
+    目标框架说明：
+      ICC-CE 1.8.x 起主程序基于 .NET 10（community 仓库默认分支 net10），
+      1.7.x 及更早为 .NET 6。插件必须与宿主大版本一致，否则无法加载。
+
+      默认 net10；如需为 1.7.x 宿主构建，执行：
+        dotnet build -c Release -p:IccTfm=net6
+  -->
+
+  <PropertyGroup>
+    <IccTfm Condition="'$(IccTfm)' == ''">net10</IccTfm>
+
+    <TargetFramework Condition="'$(IccTfm)' == 'net10'">net10.0-windows10.0.19041.0</TargetFramework>
+    <TargetFramework Condition="'$(IccTfm)' == 'net6'">net6.0-windows10.0.19041.0</TargetFramework>
+
+    <UseWPF>true</UseWPF>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <Nullable>disable</Nullable>
+    <LangVersion>latest</LangVersion>
+
+    <AssemblyName>IccCeDictation</AssemblyName>
+    <RootNamespace>IccCeDictation</RootNamespace>
+    <Version>1.0.0</Version>
+
+    <!-- 插件包只允许 manifest.json + 入口 dll + deps.json，
+         所以这里不启用 SDK 自带的 CreateIcpx（它会整目录打包），
+         统一用 tools/pack.ps1 打精确的三文件包。 -->
+    <CreateIcpx>false</CreateIcpx>
+
+    <!-- 类库默认不复制依赖到输出目录，这里再显式关掉，避免 SDK 程序集混进插件包 -->
+    <CopyLocalLockFileAssemblies>false</CopyLocalLockFileAssemblies>
+    <DebugType>none</DebugType>
+    <GenerateDependencyFile>true</GenerateDependencyFile>
+  </PropertyGroup>
+
+  <ItemGroup Condition="'$(IccTfm)' == 'net10'">
+    <PackageReference Include="InkCanvas.PluginSdk" Version="1.8.1.2-g3906bd6d9a" PrivateAssets="all" ExcludeAssets="runtime" />
+    <PackageReference Include="InkCanvas.Controls" Version="1.8.1.2-g3906bd6d9a" PrivateAssets="all" ExcludeAssets="runtime" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(IccTfm)' == 'net6'">
+    <PackageReference Include="InkCanvas.PluginSdk" Version="1.7.19.10-ge8801b64a6" PrivateAssets="all" ExcludeAssets="runtime" />
+    <PackageReference Include="InkCanvas.Controls" Version="1.7.19.10-ge8801b64a6" PrivateAssets="all" ExcludeAssets="runtime" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="manifest.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+</Project>

@@ -1,0 +1,28 @@
+{
+  "name": "七年级语文词语",
+  "subject": "chinese",
+  "language": "zh-CN",
+  "description": "语文词库示例。text 是要听写的中文词语，报读时用中文语音读出 text；translation 可写释义。",
+  "items": [
+    { "text": "静谧", "translation": "安静", "hint": "形容词" },
+    { "text": "莅临", "translation": "来到；来临（多用于贵宾）", "hint": "动词" },
+    { "text": "造访", "translation": "拜访", "hint": "动词" },
+    { "text": "憔悴", "translation": "形容人瘦弱、面色不好", "hint": "形容词" },
+    { "text": "分歧", "translation": "意见不一致的地方", "hint": "名词" },
+    { "text": "取决", "translation": "由某方面决定", "hint": "动词" },
+    { "text": "一霎", "translation": "一会儿；极短的时间", "hint": "名词" },
+    { "text": "两全其美", "translation": "做一件事顾全两方面，使双方都满意", "hint": "成语" },
+    { "text": "各得其所", "translation": "每个人或事物都得到合适的安排", "hint": "成语" },
+    { "text": "瘫痪", "translation": "身体某部分完全或部分失去活动能力", "hint": "动词" },
+    { "text": "暴怒", "translation": "极端愤怒", "hint": "形容词" },
+    { "text": "沉寂", "translation": "十分寂静", "hint": "形容词" },
+    { "text": "侍弄", "translation": "经营照管（庄稼、家禽等）", "hint": "动词" },
+    { "text": "央求", "translation": "恳求", "hint": "动词" },
+    { "text": "诀别", "translation": "分别（多指不易再见的离别）", "hint": "动词" },
+    { "text": "烂漫", "translation": "颜色绚丽多彩", "hint": "形容词" },
+    { "text": "喜出望外", "translation": "遇到出乎意料的喜事而特别高兴", "hint": "成语" },
+    { "text": "匿笑", "translation": "偷偷地笑", "hint": "动词" },
+    { "text": "沐浴", "translation": "洗澡；比喻受润泽", "hint": "动词" },
+    { "text": "徘徊", "translation": "在一个地方来回地走", "hint": "动词" }
+  ]
+}
