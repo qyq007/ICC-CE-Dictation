@@ -90,6 +90,9 @@ namespace UiSmoke
             // 7) 选词库的目录树
             RenderBookPicker(Path.Combine(outDir, "book-picker.png"));
 
+            // 8) 大屏：跟读 / 准备两种模式
+            RenderBigScreen(settings, speech, outDir);
+
             Console.WriteLine();
             Console.WriteLine("图片输出目录：" + outDir);
             Console.WriteLine("通过 " + _pass + " 项，失败 " + _fail + " 项");
@@ -566,6 +569,132 @@ namespace UiSmoke
             {
                 Console.WriteLine("  [warn] 选择窗渲染失败：" + ex.Message);
             }
+        }
+
+        /// <summary>大屏窗口：跟读模式（左 5 词滚动列 + 右边大字）与准备模式各渲染一张。</summary>
+        private static void RenderBigScreen(DictationSettings settings, SpeechService speech, string outDir)
+        {
+            var items = new List<WordEntry>
+            {
+                new WordEntry { Text = "anyone", Translation = "任何人" },
+                new WordEntry { Text = "anywhere", Translation = "任何地方" },
+                new WordEntry { Text = "wonderful", Translation = "精彩的；绝妙的" },
+                new WordEntry { Text = "few", Translation = "不多；很少" },
+                new WordEntry { Text = "most", Translation = "大多数；最多" },
+                new WordEntry { Text = "something", Translation = "某事；某物" },
+                new WordEntry { Text = "nothing", Translation = "没有什么" },
+                new WordEntry { Text = "everyone", Translation = "每人；人人" }
+            };
+
+            try
+            {
+                var engine = new DictationEngine();
+                engine.Load(items, false);
+                for (int i = 0; i < 3; i++) engine.MoveNext();
+
+                // 跟读模式
+                settings.BigScreenMode = BigScreenModes.Follow;
+                var follow = new BigScreenWindow(engine, settings, speech);
+                var railWords = (TextBlock[])GetField(follow, "_railWords");
+                var bigWord = (TextBlock)GetField(follow, "_bigWord");
+                var bigSub = (TextBlock)GetField(follow, "_bigSub");
+                var progress = (TextBlock)GetField(follow, "_bigProgress");
+
+                Check("跟读-右侧大字是当前词", "wonderful", bigWord.Text);
+                Check("跟读-副标题是释义", "精彩的；绝妙的", bigSub.Text);
+                Check("跟读-进度", "3 / 8", progress.Text);
+                Check("跟读-左边 5 个词都有内容", true,
+                    railWords.Length == 5 && railWords[0].Text == "anyone" && railWords[4].Text == "most");
+                Check("跟读-当前词在正中", "wonderful", railWords[2].Text);
+
+                RenderWindow(follow, 1180, 720, Path.Combine(outDir, "bigscreen-follow.png"));
+                follow.Close();
+
+                // 准备模式
+                settings.BigScreenMode = BigScreenModes.Prepare;
+                var prepare = new BigScreenWindow(engine, settings, speech);
+                var rows = (List<Border>)GetField(prepare, "_prepareRows");
+                Check("准备-整本书都铺开", 8, rows.Count);
+                Check("准备-当前词高亮", true, rows[2].Background != null && !rows[2].Background.Equals(Brushes.Transparent));
+                Check("准备-其他词不高亮", true, rows[0].Background == Brushes.Transparent);
+
+                RenderWindow(prepare, 1180, 720, Path.Combine(outDir, "bigscreen-prepare.png"));
+                prepare.Close();
+
+                // 缩放：字号跟着变，设置被夹在 0.6 ~ 2.0
+                settings.BigScreenZoom = 1.5;
+                settings.BigScreenMode = BigScreenModes.Follow;
+                var zoomed = new BigScreenWindow(engine, settings, speech);
+                var zoomRail = (TextBlock[])GetField(zoomed, "_railWords");
+                Check("缩放-当前词字号放大", 45.0, zoomRail[2].FontSize);
+                Check("缩放-相邻词字号放大", 34.5, zoomRail[1].FontSize);
+                zoomed.Close();
+                settings.BigScreenZoom = 1.0;
+
+                // 跟读真的会念、会往下走：2 个短词、间隔 1 秒
+                settings.FollowRepeatCount = 1;
+                settings.FollowIntervalSeconds = 1;
+
+                var small = new DictationEngine();
+                small.Load(new List<WordEntry>
+                {
+                    new WordEntry { Text = "apple", Translation = "苹果" },
+                    new WordEntry { Text = "pear", Translation = "梨" }
+                }, false);
+
+                var player = new BigScreenWindow(small, settings, speech);
+                SynchronizationContext.SetSynchronizationContext(
+                    new DispatcherSynchronizationContext(Dispatcher.CurrentDispatcher));
+
+                Invoke(player, "StartFollow");
+                Pump(TimeSpan.FromSeconds(8));
+
+                Check("跟读-自动走完两个词", 2, small.Position);
+                Check("跟读-结束后停止播放", false, (bool)GetField(player, "_following"));
+                Check("跟读-状态提示完成", true,
+                    ((TextBlock)GetField(player, "_status")).Text.Contains("跟读完成"));
+                player.Close();
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine("  [warn] 大屏渲染失败：" + ex.Message);
+            }
+        }
+
+        /// <summary>把窗口内容套到固定画布上渲染成 PNG（不显示窗口，避免抢焦点）。</summary>
+        private static void RenderWindow(Window window, int width, int height, string path)
+        {
+            var content = window.Content as FrameworkElement;
+            if (content == null)
+            {
+                Console.WriteLine("  [warn] 窗口没有内容：" + window.Title);
+                return;
+            }
+
+            window.Content = null;
+            var host = new Border
+            {
+                Width = width,
+                Height = height,
+                Background = Brushes.White,
+                Child = content
+            };
+
+            host.Measure(new Size(width, height));
+            host.Arrange(new Rect(0, 0, width, height));
+            host.UpdateLayout();
+            // 大屏的主词字号是布局后按可用宽高算出来的，字号变了要再走一遍布局才能画对
+            host.UpdateLayout();
+
+            var bitmap = new RenderTargetBitmap(width, height, 96, 96, PixelFormats.Pbgra32);
+            bitmap.Render(host);
+
+            var encoder = new PngBitmapEncoder();
+            encoder.Frames.Add(BitmapFrame.Create(bitmap));
+            using (var stream = File.Create(path))
+                encoder.Save(stream);
+
+            Console.WriteLine("  已输出 " + Path.GetFileName(path) + "  " + width + "x" + height);
         }
 
         private static object GetField(object target, string name)

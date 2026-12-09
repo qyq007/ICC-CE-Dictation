@@ -65,6 +65,7 @@ namespace ParserTests
                 TestSourceSanitize();
                 TestLegacySettings();
                 TestEngine();
+                TestExporter(workDir);
             }
             finally
             {
@@ -878,6 +879,77 @@ namespace ParserTests
             empty.Load(new List<WordEntry>(), true);
             Check("空词库 MoveNext 返回 null", null, empty.MoveNext());
             Check("空词库进度为 0", 0, empty.Position);
+
+            // 大屏 / 导出用：本轮顺序、已报读、跳转
+            var ordered = new DictationEngine();
+            ordered.Load(items, false);
+            Check("顺序模式本轮顺序首词", "w1", ordered.PlayOrder[0].Text);
+            Check("本轮顺序长度", 20, ordered.PlayOrder.Count);
+            Check("还没开始时已报读为空", 0, ordered.PlayedEntries().Count);
+
+            ordered.MoveNext();
+            ordered.MoveNext();
+            ordered.MoveNext();
+            Check("走 3 个后已报读 3 条", 3, ordered.PlayedEntries().Count);
+            Check("已报读首条", "w1", ordered.PlayedEntries()[0].Text);
+            Check("已报读顺序与队列一致", "w3", ordered.PlayedEntries()[2].Text);
+
+            Check("跳到第 10 个", true, ordered.MoveTo(9));
+            Check("跳转后当前词", "w10", ordered.Current?.Text);
+            Check("跳转后已报读 10 条", 10, ordered.PlayedEntries().Count);
+            Check("跳转越界被拒绝", false, ordered.MoveTo(99));
+            Check("越界后位置不变", "w10", ordered.Current?.Text);
+        }
+
+        private static void TestExporter(string workDir)
+        {
+            Section("默写结束后按顺序导出 txt");
+
+            var items = new List<WordEntry>
+            {
+                new WordEntry { Text = "apple", Translation = "苹果" },
+                new WordEntry { Text = "anywhere", Translation = "任何地方", Hint = "adv." },
+                new WordEntry { Text = "静谧" }
+            };
+
+            var time = new DateTime(2026, 12, 9, 23, 40, 0);
+            var text = DictationExporter.BuildText(items, "八年级英语 Unit 1", time);
+            var lines = text.Replace("\r\n", "\n").Split('\n');
+
+            Check("首行是词库名", "# 八年级英语 Unit 1", lines[0]);
+            Check("次行有时间与条数", true, lines[1].Contains("2026-12-09 23:40") && lines[1].Contains("共 3 条"));
+            Check("第 1 条带序号", "1. apple\t苹果", lines[2]);
+            Check("释义与备注用空格连", "2. anywhere\t任何地方 adv.", lines[3]);
+            Check("没有释义时不加制表符", "3. 静谧", lines[4]);
+
+            Check("文件名带词库名", true,
+                DictationExporter.BuildFileName("八年级英语 Unit 1", time).StartsWith("听写-八年级英语 Unit 1-20261209-234000"));
+            Check("文件名后缀 txt", true, DictationExporter.BuildFileName("x", time).EndsWith(".txt"));
+            Check("非法字符被替换", "a_b", DictationExporter.SafeName("a/b"));
+            Check("空名字兜底", "听写", DictationExporter.SafeName("  "));
+            Check("重名加序号", true, DictationExporter.BuildFileName("x", time, 2).Contains("-2.txt"));
+
+            var path = DictationExporter.Export(items, "测试词库");
+            Check("导出文件已生成", true, File.Exists(path));
+            Check("导出到 exports 目录", true,
+                path.StartsWith(Path.Combine(workDir, "exports"), StringComparison.OrdinalIgnoreCase));
+            Check("文件内容与 BuildText 一致", text.Substring(text.IndexOf("1.")),
+                File.ReadAllText(path, Encoding.UTF8).Substring(File.ReadAllText(path, Encoding.UTF8).IndexOf("1.")));
+
+            // 带 BOM：Excel / 旧记事本才认得出 UTF-8 中文
+            var bytes = File.ReadAllBytes(path);
+            Check("写文件带 UTF-8 BOM", true, bytes.Length > 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF);
+
+            Check("大屏模式别名-准备", BigScreenModes.Prepare, BigScreenModes.Normalize("准备"));
+            Check("大屏模式别名-跟读", BigScreenModes.Follow, BigScreenModes.Normalize("跟读"));
+            Check("大屏模式默认跟读", BigScreenModes.Follow, BigScreenModes.Normalize(""));
+
+            var settings = new DictationSettings { BigScreenZoom = 9, FollowRepeatCount = 9, FollowIntervalSeconds = 0 };
+            settings.Normalize();
+            Check("缩放上限 2.0", 2.0, settings.BigScreenZoom);
+            Check("跟读遍数上限 3", 3, settings.FollowRepeatCount);
+            Check("跟读间隔下限 1", 1, settings.FollowIntervalSeconds);
+            Check("默认自动导出", true, new DictationSettings().AutoExport);
         }
 
         #endregion

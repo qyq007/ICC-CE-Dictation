@@ -66,6 +66,7 @@ namespace IccCeDictation.Views
         // 选项
         private CheckBox _chkRandom;
         private CheckBox _chkAuto;
+        private CheckBox _chkAutoExport;
         private ComboBox _cmbRepeat;
         private ComboBox _cmbInterval;
         private ComboBox _cmbPrompt;
@@ -86,6 +87,7 @@ namespace IccCeDictation.Views
         private bool _suppressEvents;
         private bool _loading;
         private bool _initialized;
+        private string _lastExportPath;
 
         public DictationPanel(DictationSettings settings, SpeechService speech)
         {
@@ -258,10 +260,13 @@ namespace IccCeDictation.Views
 
             _chkRandom = UiKit.Check("随机顺序", _settings.RandomOrder, OnRandomChanged);
             _chkAuto = UiKit.Check("自动下一个", _settings.AutoAdvance, OnAutoChanged);
+            _chkAutoExport = UiKit.Check("结束后导出 txt", _settings.AutoExport, OnAutoExportChanged);
             _chkRandom.Margin = new Thickness(0, 0, 16, 0);
+            _chkAuto.Margin = new Thickness(0, 0, 16, 0);
 
             optionRow.Children.Add(_chkRandom);
             optionRow.Children.Add(_chkAuto);
+            optionRow.Children.Add(_chkAutoExport);
             root.Children.Add(optionRow);
 
             // ── 遍数 / 间隔 / 报读 ──────────────────────
@@ -338,11 +343,17 @@ namespace IccCeDictation.Views
 
             root.Children.Add(voiceRow);
 
-            // ── 导入 ────────────────────────────────────
+            // ── 导入 / 大屏 / 导出 ───────────────────────
             var importRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 12, 0, 0) };
             importRow.Children.Add(new PillButton("从 docx / txt 导入…", ImportDocuments, PillStyle.Default, 12));
             importRow.Children.Add(new PillButton("打开词库文件夹", OpenWordsFolder, PillStyle.Default, 12));
             root.Children.Add(importRow);
+
+            var screenRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 8, 0, 0) };
+            screenRow.Children.Add(new PillButton("大屏 / 跟读…", OpenBigScreen, PillStyle.Default, 12));
+            screenRow.Children.Add(new PillButton("导出本次 txt", ExportTxt, PillStyle.Default, 12));
+            screenRow.Children.Add(new PillButton("打开导出文件夹", OpenExportsFolder, PillStyle.Default, 12));
+            root.Children.Add(screenRow);
 
             // ── 状态栏 ──────────────────────────────────
             _status = UiKit.Label("", 11.5, UiKit.Muted);
@@ -1087,8 +1098,84 @@ namespace IccCeDictation.Views
             }
         }
 
-        private void ImportDocuments()
+        /// <summary>大屏 / 跟读窗口：和面板共用同一个队列，关掉后回到同一个位置。</summary>
+        private void OpenBigScreen()
         {
+            if (_items.Count == 0)
+            {
+                Status("词库为空，先选词库或导入词表", true);
+                return;
+            }
+
+            // 大屏要独占语音，先把面板这边的朗读停掉（位置保留）
+            StopPlayback();
+
+            var window = new BigScreenWindow(_engine, _settings, _speech);
+            DialogHost.Show(window, this);
+
+            // 大屏里可能翻过词、也可能在跟读模式里读完了
+            _completed = false;
+            RenderCard(_engine.Current);
+            UpdatePlayButtons();
+            Status("已关闭大屏");
+        }
+
+        /// <summary>手动导出本轮（已报读的那几条，顺序同听写）。</summary>
+        private void ExportTxt()
+        {
+            if (_engine.Position <= 0)
+            {
+                Status("还没有开始听写，没有可导出的内容", true);
+                return;
+            }
+
+            var path = TryExport();
+            if (path != null) Status("已导出 " + path);
+        }
+
+        private void OpenExportsFolder()
+        {
+            try
+            {
+                Directory.CreateDirectory(DictationExporter.ExportsFolder);
+                Process.Start(new ProcessStartInfo
+                {
+                    FileName = DictationExporter.ExportsFolder,
+                    UseShellExecute = true
+                });
+            }
+            catch (Exception ex)
+            {
+                Status("打开文件夹失败：" + ex.Message, true);
+            }
+        }
+
+        private string TryExport()
+        {
+            try
+            {
+                var path = DictationExporter.Export(_engine.PlayedEntries(), CurrentBookName());
+                _lastExportPath = path;
+                return path;
+            }
+            catch (Exception ex)
+            {
+                Status("导出失败：" + ex.Message, true);
+                return null;
+            }
+        }
+
+        /// <summary>导出文件名用：优先词库名，其次词库路径，最后是学科名。</summary>
+        private string CurrentBookName()
+        {
+            if (_currentBook != null && !string.IsNullOrWhiteSpace(_currentBook.Name)) return _currentBook.Name;
+            if (_currentBookRef != null && !string.IsNullOrWhiteSpace(_currentBookRef.Name)) return _currentBookRef.Name;
+
+            var subject = _settings.GetActiveSubject();
+            return string.IsNullOrWhiteSpace(subject.DisplayName) ? "听写" : subject.DisplayName + "听写";
+        }
+
+        private void ImportDocuments()        {
             var dialog = new OpenFileDialog
             {
                 Title = "选择要导入的词表（每行一条，如：apple 苹果）",
@@ -1391,7 +1478,16 @@ namespace IccCeDictation.Views
             _playing = false;
             _completed = true;
             UpdatePlayButtons();
-            Status(string.Format("本轮听写完成，共 {0} 条", _engine.Count));
+
+            var message = string.Format("本轮听写完成，共 {0} 条", _engine.Count);
+
+            if (_settings.AutoExport)
+            {
+                var path = TryExport();
+                if (path != null) message += "；已按顺序导出 " + Path.GetFileName(path);
+            }
+
+            Status(message);
         }
 
         private void MoveNext()
@@ -1560,6 +1656,14 @@ namespace IccCeDictation.Views
             WordBookStore.SaveSettings(_settings);
             if (!value) _advanceTimer.Stop();
             Status(value ? "读完自动跳到下一个" : "读完停住，手动点「下一个」");
+        }
+
+        private void OnAutoExportChanged(bool value)
+        {
+            if (_suppressEvents) return;
+            _settings.AutoExport = value;
+            WordBookStore.SaveSettings(_settings);
+            Status(value ? "一轮结束后会按顺序导出 txt" : "结束后不自动导出，可用「导出本次 txt」手动导");
         }
 
         private void OnRepeatChanged()

@@ -25,6 +25,7 @@
     <Compile Include="..\..\src\IccCeDictation\Services\OfficialSources.cs" Link="Services\OfficialSources.cs" />
     <Compile Include="..\..\src\IccCeDictation\Services\MirrorGuard.cs" Link="Services\MirrorGuard.cs" />
     <Compile Include="..\..\src\IccCeDictation\Services\DictationEngine.cs" Link="Services\DictationEngine.cs" />
+    <Compile Include="..\..\src\IccCeDictation\Services\DictationExporter.cs" Link="Services\DictationExporter.cs" />
   </ItemGroup>
 
 </Project>

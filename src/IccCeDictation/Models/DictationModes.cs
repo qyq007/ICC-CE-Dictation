@@ -138,4 +138,38 @@ namespace IccCeDictation.Models
             return Labels[IndexOf(value)];
         }
     }
+
+    /// <summary>大屏窗口的两种模式。</summary>
+    public static class BigScreenModes
+    {
+        /// <summary>准备模式：整本书按顺序铺开，当前词高亮，可点词跳转。</summary>
+        public const string Prepare = "prepare";
+
+        /// <summary>跟读模式：左边 5 个词的滚动列，右边大字 + 自动朗读。</summary>
+        public const string Follow = "follow";
+
+        public static readonly string[] All = { Prepare, Follow };
+
+        public static readonly string[] Labels = { "准备", "跟读" };
+
+        public static string Normalize(string value, string fallback = Follow)
+        {
+            var v = (value ?? "").Trim().ToLowerInvariant();
+            switch (v)
+            {
+                case "prepare":
+                case "ready":
+                case "准备":
+                case "准备模式":
+                    return Prepare;
+                case "follow":
+                case "repeat":
+                case "跟读":
+                case "跟读模式":
+                    return Follow;
+                default:
+                    return fallback;
+            }
+        }
+    }
 }

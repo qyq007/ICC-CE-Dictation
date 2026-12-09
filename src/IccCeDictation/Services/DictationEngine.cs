@@ -32,6 +32,36 @@ namespace IccCeDictation.Services
 
         public bool IsFinished => _position >= _order.Count - 1;
 
+        /// <summary>本轮顺序（随机模式下就是打乱后的顺序），大屏按它铺开。</summary>
+        public IReadOnlyList<WordEntry> PlayOrder
+        {
+            get
+            {
+                var list = new List<WordEntry>(_order.Count);
+                foreach (var index in _order) list.Add(_items[index]);
+                return list;
+            }
+        }
+
+        /// <summary>
+        /// 本轮已经报读过的词条，顺序与实际听写顺序一致（用于结束后导出 txt）。
+        /// 跳到第 N 个就导出前 N 个——和学生在纸上写的顺序对得上。
+        /// </summary>
+        public List<WordEntry> PlayedEntries()
+        {
+            var list = new List<WordEntry>();
+            for (int i = 0; i <= _position && i < _order.Count; i++) list.Add(_items[_order[i]]);
+            return list;
+        }
+
+        /// <summary>跳到第 index 个（从 0 开始）。大屏里点词条用。</summary>
+        public bool MoveTo(int index)
+        {
+            if (index < 0 || index >= _order.Count) return false;
+            _position = index;
+            return true;
+        }
+
         public void Load(IReadOnlyList<WordEntry> items, bool shuffle)
         {
             _items.Clear();

@@ -78,6 +78,24 @@ namespace IccCeDictation.Models
         /// <summary>英文语音。</summary>
         public string VoiceEnglish { get; set; } = "";
 
+        /// <summary>一轮听写结束后，按实际报读顺序自动导出 txt。</summary>
+        public bool AutoExport { get; set; } = true;
+
+        /// <summary>大屏窗口的缩放倍数（0.6 ~ 2.0），只影响列表与副标题，主词始终最大化。</summary>
+        public double BigScreenZoom { get; set; } = 1.0;
+
+        /// <summary>大屏窗口上次用的模式：prepare / follow。</summary>
+        public string BigScreenMode { get; set; } = BigScreenModes.Follow;
+
+        /// <summary>跟读模式：每个词朗读遍数。</summary>
+        public int FollowRepeatCount { get; set; } = 1;
+
+        /// <summary>跟读模式：两个词之间停多久（秒）。</summary>
+        public int FollowIntervalSeconds { get; set; } = 3;
+
+        /// <summary>跟读模式：大字下面显示释义。</summary>
+        public bool FollowShowTranslation { get; set; } = true;
+
         /// <summary>取指定学科的配置。</summary>
         public SubjectSetting GetSubject(string key)
         {
@@ -116,6 +134,14 @@ namespace IccCeDictation.Models
             if (Rate > 10) Rate = 10;
             if (Volume < 0) Volume = 0;
             if (Volume > 100) Volume = 100;
+
+            BigScreenMode = BigScreenModes.Normalize(BigScreenMode);
+            if (double.IsNaN(BigScreenZoom) || BigScreenZoom < 0.6) BigScreenZoom = 0.6;
+            if (BigScreenZoom > 2.0) BigScreenZoom = 2.0;
+            if (FollowRepeatCount < 1) FollowRepeatCount = 1;
+            if (FollowRepeatCount > 3) FollowRepeatCount = 3;
+            if (FollowIntervalSeconds < 1) FollowIntervalSeconds = 1;
+            if (FollowIntervalSeconds > 60) FollowIntervalSeconds = 60;
         }
 
         /// <summary>兼容旧配置：没有源、也没有本地文件时，指向内置示例词库。</summary>
