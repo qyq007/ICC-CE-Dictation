@@ -28,12 +28,27 @@ namespace IccCeDictation.Views
         private readonly DictationEngine _engine = new DictationEngine();
         private readonly List<WordEntry> _items = new List<WordEntry>();
 
+        private readonly WordBookSourceService _sourceService;
+        private readonly WordBookSource _localSource = new WordBookSource
+        {
+            Id = "",
+            Name = "本地文件（自己导入）",
+            IsOfficial = false,
+            Enabled = true
+        };
+
         // 学科
         private PillButton _btnEnglish;
         private PillButton _btnChinese;
 
-        // 词库
+        // 词库源 / 词库
+        private ComboBox _cmbSource;
+        private ComboBox _cmbBook;
         private TextBlock _sourceInfo;
+        private readonly List<BookRef> _bookRefs = new List<BookRef>();
+        private WordBookSource _currentSource;
+        private SourceIndex _currentIndex;
+        private WordBook _currentBook;
 
         // 卡片
         private TextBlock _cardMain;
@@ -49,11 +64,11 @@ namespace IccCeDictation.Views
 
         // 选项
         private CheckBox _chkRandom;
-        private CheckBox _chkShowText;
         private CheckBox _chkAuto;
         private ComboBox _cmbRepeat;
         private ComboBox _cmbInterval;
         private ComboBox _cmbPrompt;
+        private ComboBox _cmbDisplay;
         private ComboBox _cmbVoice;
         private Slider _sldRate;
         private TextBlock _rateText;
@@ -63,15 +78,20 @@ namespace IccCeDictation.Views
         // 运行时状态
         private readonly DispatcherTimer _advanceTimer;
         private CancellationTokenSource _speakCts;
+        private CancellationTokenSource _loadCts;
         private int _playId;
         private bool _playing;
         private bool _completed;
         private bool _suppressEvents;
+        private bool _loading;
+        private bool _initialized;
 
         public DictationPanel(DictationSettings settings, SpeechService speech)
         {
             _settings = settings ?? new DictationSettings();
+            _settings.Normalize();
             _speech = speech ?? new SpeechService();
+            _sourceService = new WordBookSourceService(WordBookStore.SourcesFolder);
 
             _advanceTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(4) };
             _advanceTimer.Tick += OnAdvanceTick;
@@ -81,12 +101,25 @@ namespace IccCeDictation.Views
             FontFamily = UiKit.UiFont;
             SnapsToDevicePixels = true;
 
-            Content = BuildLayout();
+            var scroller = new ScrollViewer
+            {
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+                MaxHeight = 620,
+                Focusable = false,
+                Content = BuildLayout()
+            };
+            Content = scroller;
 
+            BuildSourceCombo();
             ApplySettingsToWidgets();
-            ReloadBook(false);
             UpdatePlayButtons();
-            Status("提示：关闭「显示文字」即只朗读、不显示答案，适合盲听。");
+
+            // 本地模式不需要联网，构造时就把词库读进来；源模式等 Loaded 后异步载入
+            if (!_settings.GetActiveSubject().UsesSource)
+                LoadLocalBook(false);
+            else
+                SetBookComboLoading("正在载入…");
 
             Loaded += OnLoaded;
             Unloaded += OnUnloaded;
@@ -115,21 +148,42 @@ namespace IccCeDictation.Views
 
             root.Children.Add(subjectRow);
 
-            // ── 词库信息 ────────────────────────────────
-            var sourceRow = new DockPanel { Margin = new Thickness(0, 9, 0, 0), LastChildFill = true };
+            // ── 词库源 ──────────────────────────────────
+            var sourceRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 10, 0, 0) };
 
-            var sourceButtons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
-            sourceButtons.Children.Add(new PillButton("选择词库…", ChooseBookFile, PillStyle.Default, 12));
-            sourceButtons.Children.Add(new PillButton("重新载入", () => ReloadBook(true), PillStyle.Default, 12));
-            DockPanel.SetDock(sourceButtons, Dock.Right);
-            sourceRow.Children.Add(sourceButtons);
+            var sourceLabel = UiKit.Label("源", 12, UiKit.Muted);
+            sourceLabel.Margin = new Thickness(0, 0, 8, 0);
+            sourceRow.Children.Add(sourceLabel);
 
-            _sourceInfo = UiKit.Label("", 11.5, UiKit.Muted);
-            _sourceInfo.TextTrimming = TextTrimming.CharacterEllipsis;
-            _sourceInfo.VerticalAlignment = VerticalAlignment.Center;
-            sourceRow.Children.Add(_sourceInfo);
+            _cmbSource = UiKit.Combo(200, OnSourceChanged);
+            _cmbSource.Margin = new Thickness(0, 0, 8, 0);
+            sourceRow.Children.Add(_cmbSource);
+
+            sourceRow.Children.Add(new PillButton("刷新", RefreshCurrentSource, PillStyle.Default, 12));
+            sourceRow.Children.Add(new PillButton("管理源…", ManageSources, PillStyle.Default, 12));
 
             root.Children.Add(sourceRow);
+
+            // ── 词库 ────────────────────────────────────
+            var bookRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 8, 0, 0) };
+
+            var bookLabel = UiKit.Label("词库", 12, UiKit.Muted);
+            bookLabel.Margin = new Thickness(0, 0, 8, 0);
+            bookRow.Children.Add(bookLabel);
+
+            _cmbBook = UiKit.Combo(236, OnBookChanged);
+            _cmbBook.Margin = new Thickness(0, 0, 8, 0);
+            bookRow.Children.Add(_cmbBook);
+
+            bookRow.Children.Add(new PillButton("本地 json…", ChooseLocalJson, PillStyle.Default, 12));
+
+            root.Children.Add(bookRow);
+
+            // ── 词库信息 ────────────────────────────────
+            _sourceInfo = UiKit.Label("", 11.5, UiKit.Muted);
+            _sourceInfo.TextTrimming = TextTrimming.CharacterEllipsis;
+            _sourceInfo.Margin = new Thickness(0, 7, 0, 0);
+            root.Children.Add(_sourceInfo);
 
             // ── 大字卡片 ────────────────────────────────
             var cardGrid = new Grid();
@@ -199,22 +253,18 @@ namespace IccCeDictation.Views
             controlRow.Children.Add(_btnNext);
             root.Children.Add(controlRow);
 
-            // ── 选项 ────────────────────────────────────
+            // ── 开关 ────────────────────────────────────
             var optionRow = new WrapPanel { Margin = new Thickness(0, 11, 0, 0), Orientation = Orientation.Horizontal };
 
             _chkRandom = UiKit.Check("随机顺序", _settings.RandomOrder, OnRandomChanged);
-            _chkShowText = UiKit.Check("显示文字", _settings.ShowText, OnShowTextChanged);
             _chkAuto = UiKit.Check("自动下一个", _settings.AutoAdvance, OnAutoChanged);
-            _chkRandom.Margin = new Thickness(0, 0, 12, 0);
-            _chkShowText.Margin = new Thickness(0, 0, 12, 0);
-            _chkAuto.Margin = new Thickness(0, 0, 12, 0);
+            _chkRandom.Margin = new Thickness(0, 0, 16, 0);
 
             optionRow.Children.Add(_chkRandom);
-            optionRow.Children.Add(_chkShowText);
             optionRow.Children.Add(_chkAuto);
             root.Children.Add(optionRow);
 
-            // ── 重复 / 间隔 / 报读 / 语速 ────────────────
+            // ── 遍数 / 间隔 / 报读 ──────────────────────
             var timingRow = new WrapPanel { Margin = new Thickness(0, 8, 0, 0), Orientation = Orientation.Horizontal };
 
             var repeatLabel = UiKit.Label("每词朗读", 12, UiKit.Muted);
@@ -230,22 +280,32 @@ namespace IccCeDictation.Views
             timingRow.Children.Add(intervalLabel);
 
             _cmbInterval = UiKit.Combo(70, OnIntervalChanged);
+            _cmbInterval.Margin = new Thickness(0, 0, 14, 0);
             timingRow.Children.Add(_cmbInterval);
-
-            root.Children.Add(timingRow);
-
-            var promptRow = new WrapPanel { Margin = new Thickness(0, 8, 0, 0), Orientation = Orientation.Horizontal };
 
             var promptLabel = UiKit.Label("报读", 12, UiKit.Muted);
             promptLabel.Margin = new Thickness(0, 0, 6, 0);
-            promptRow.Children.Add(promptLabel);
+            timingRow.Children.Add(promptLabel);
 
-            _cmbPrompt = UiKit.Combo(96, OnPromptChanged);
-            promptRow.Children.Add(_cmbPrompt);
+            _cmbPrompt = UiKit.Combo(104, OnPromptChanged);
+            timingRow.Children.Add(_cmbPrompt);
+
+            root.Children.Add(timingRow);
+
+            // ── 显示格式 / 语速 ─────────────────────────
+            var displayRow = new WrapPanel { Margin = new Thickness(0, 8, 0, 0), Orientation = Orientation.Horizontal };
+
+            var displayLabel = UiKit.Label("显示", 12, UiKit.Muted);
+            displayLabel.Margin = new Thickness(0, 0, 6, 0);
+            displayRow.Children.Add(displayLabel);
+
+            _cmbDisplay = UiKit.Combo(104, OnDisplayChanged);
+            _cmbDisplay.Margin = new Thickness(0, 0, 14, 0);
+            displayRow.Children.Add(_cmbDisplay);
 
             var rateLabel = UiKit.Label("语速", 12, UiKit.Muted);
-            rateLabel.Margin = new Thickness(4, 0, 6, 0);
-            promptRow.Children.Add(rateLabel);
+            rateLabel.Margin = new Thickness(0, 0, 6, 0);
+            displayRow.Children.Add(rateLabel);
 
             _sldRate = new Slider
             {
@@ -258,13 +318,13 @@ namespace IccCeDictation.Views
                 Margin = new Thickness(0, 0, 6, 0)
             };
             _sldRate.ValueChanged += OnRateChanged;
-            promptRow.Children.Add(_sldRate);
+            displayRow.Children.Add(_sldRate);
 
             _rateText = UiKit.Label("0", 12, UiKit.Muted);
             _rateText.Width = 26;
-            promptRow.Children.Add(_rateText);
+            displayRow.Children.Add(_rateText);
 
-            root.Children.Add(promptRow);
+            root.Children.Add(displayRow);
 
             // ── 语音 ────────────────────────────────────
             var voiceRow = new WrapPanel { Margin = new Thickness(0, 8, 0, 0), Orientation = Orientation.Horizontal };
@@ -299,7 +359,9 @@ namespace IccCeDictation.Views
 
         private void OnLoaded(object sender, RoutedEventArgs e)
         {
-            _ = InitializeSpeechAsync();
+            if (_initialized) return;
+            _initialized = true;
+            _ = InitializeAsync();
         }
 
         private void OnUnloaded(object sender, RoutedEventArgs e)
@@ -307,9 +369,9 @@ namespace IccCeDictation.Views
             StopPlayback();
         }
 
-        private async Task InitializeSpeechAsync()
+        private async Task InitializeAsync()
         {
-            SetVoicePlaceholder("正在加载语音…");
+            Status("正在加载语音…");
             try
             {
                 await Task.Run(() => _speech.EnsureInitialized());
@@ -323,6 +385,8 @@ namespace IccCeDictation.Views
 
             if (!_speech.IsReady)
                 Status("本地语音不可用：" + (_speech.LastError ?? "未知原因"), true);
+
+            await OpenActiveBookAsync(false, false);
         }
 
         private void ApplySettingsToWidgets()
@@ -331,33 +395,23 @@ namespace IccCeDictation.Views
             try
             {
                 _chkRandom.IsChecked = _settings.RandomOrder;
-                _chkShowText.IsChecked = _settings.ShowText;
                 _chkAuto.IsChecked = _settings.AutoAdvance;
 
                 _cmbRepeat.Items.Clear();
                 foreach (var value in RepeatOptions) _cmbRepeat.Items.Add(value + " 遍");
-                int repeatIndex = Array.IndexOf(RepeatOptions, _settings.RepeatCount);
-                if (repeatIndex < 0)
-                {
-                    repeatIndex = 0;
-                    _settings.RepeatCount = RepeatOptions[0];
-                }
-                _cmbRepeat.SelectedIndex = repeatIndex;
+                _cmbRepeat.SelectedIndex = NearestIndex(RepeatOptions, _settings.RepeatCount);
 
                 _cmbInterval.Items.Clear();
                 foreach (var value in IntervalOptions) _cmbInterval.Items.Add(value + " 秒");
-                int intervalIndex = Array.IndexOf(IntervalOptions, _settings.IntervalSeconds);
-                if (intervalIndex < 0)
-                {
-                    intervalIndex = 2;
-                    _settings.IntervalSeconds = IntervalOptions[2];
-                }
-                _cmbInterval.SelectedIndex = intervalIndex;
+                _cmbInterval.SelectedIndex = NearestIndex(IntervalOptions, _settings.IntervalSeconds);
 
                 _cmbPrompt.Items.Clear();
-                _cmbPrompt.Items.Add("原文");
-                _cmbPrompt.Items.Add("释义");
-                _cmbPrompt.SelectedIndex = string.Equals(_settings.PromptMode, "translation", StringComparison.OrdinalIgnoreCase) ? 1 : 0;
+                foreach (var label in PromptModes.Labels) _cmbPrompt.Items.Add(label);
+                _cmbPrompt.SelectedIndex = PromptModes.IndexOf(_settings.PromptMode);
+
+                _cmbDisplay.Items.Clear();
+                foreach (var label in DisplayModes.Labels) _cmbDisplay.Items.Add(label);
+                _cmbDisplay.SelectedIndex = DisplayModes.IndexOf(_settings.DisplayMode);
 
                 _sldRate.Value = _settings.Rate;
                 _rateText.Text = _settings.Rate.ToString();
@@ -369,6 +423,22 @@ namespace IccCeDictation.Views
             {
                 _suppressEvents = false;
             }
+        }
+
+        private static int NearestIndex(int[] values, int target)
+        {
+            int best = 0;
+            int distance = int.MaxValue;
+            for (int i = 0; i < values.Length; i++)
+            {
+                int d = Math.Abs(values[i] - target);
+                if (d < distance)
+                {
+                    distance = d;
+                    best = i;
+                }
+            }
+            return best;
         }
 
         private void SetVoicePlaceholder(string text)
@@ -428,39 +498,571 @@ namespace IccCeDictation.Views
 
         #endregion
 
-        #region 词库
+        #region 源与词库
 
-        private void ReloadBook(bool announce)
+        /// <summary>填充源下拉框（不发网络请求）。</summary>
+        private void BuildSourceCombo()
         {
-            StopPlayback();
+            var subject = _settings.GetActiveSubject();
 
+            _suppressEvents = true;
+            try
+            {
+                _cmbSource.Items.Clear();
+                _cmbSource.Items.Add(_localSource);
+
+                foreach (var source in OfficialSources.All) _cmbSource.Items.Add(source);
+                foreach (var source in _settings.Sources)
+                {
+                    if (source != null && source.Enabled) _cmbSource.Items.Add(source);
+                }
+
+                _cmbSource.SelectedItem = FindSourceItem(subject.SourceId) ?? _localSource;
+            }
+            finally
+            {
+                _suppressEvents = false;
+            }
+        }
+
+        private WordBookSource FindSourceItem(string id)
+        {
+            if (string.IsNullOrWhiteSpace(id)) return null;
+
+            foreach (var item in _cmbSource.Items)
+            {
+                var source = item as WordBookSource;
+                if (source != null && string.Equals(source.Id, id, StringComparison.OrdinalIgnoreCase))
+                    return source;
+            }
+            return null;
+        }
+
+        /// <summary>载入当前学科的词库（源模式或本地模式）。</summary>
+        private async Task OpenActiveBookAsync(bool refresh, bool announce)
+        {
+            var subject = _settings.GetActiveSubject();
+
+            if (!subject.UsesSource)
+            {
+                LoadLocalBook(announce);
+                return;
+            }
+
+            var source = WordBookStore.FindSource(_settings, subject.SourceId);
+            if (source == null)
+            {
+                Status("找不到词库源，已改用本地文件。", true);
+                subject.SourceId = "";
+                LoadLocalBook(announce);
+                return;
+            }
+
+            await LoadSourceAsync(source, refresh, announce);
+        }
+
+        private async Task LoadSourceAsync(WordBookSource source, bool refresh, bool announce)
+        {
+            if (source == null || string.IsNullOrWhiteSpace(source.Url)) return;
+
+            if (source.IsOfficial && OfficialSources.IsPlaceholder(source.Url))
+            {
+                ClearBooks("官方源还没配置地址");
+                Status("官方源地址尚未配置：请在插件源码 OfficialSources.cs 里填入你自己的官方源地址。", true);
+                return;
+            }
+
+            var subject = _settings.GetActiveSubject();
+            _currentSource = source;
+
+            CancelLoad();
+            var cts = new CancellationTokenSource();
+            _loadCts = cts;
+            _loading = true;
+
+            _suppressEvents = true;
+            try
+            {
+                _cmbSource.SelectedItem = FindSourceItem(source.Id) ?? _cmbSource.SelectedItem;
+            }
+            finally
+            {
+                _suppressEvents = false;
+            }
+
+            SetBookComboLoading(refresh ? "正在刷新…" : "正在载入…");
+            Status(refresh ? "正在刷新词库源…" : "正在读取词库源…");
+
+            try
+            {
+                var index = await _sourceService.LoadIndexAsync(source, refresh, cts.Token);
+                if (cts.Token.IsCancellationRequested) return;
+
+                _currentIndex = index;
+                FillBookCombo(index, source);
+
+                var target = FindBook(index, subject.BookId) ?? FirstBook(index);
+                if (target == null)
+                {
+                    ClearItems();
+                    UpdateSourceInfo(source.Name, "没有" + subject.DisplayName + "词库", true);
+                    Status(string.Format("「{0}」里没有{1}词库。可以换一个源，或添加自己的源。",
+                        source.Name, subject.DisplayName), true);
+                    return;
+                }
+
+                _suppressEvents = true;
+                try { _cmbBook.SelectedItem = target; }
+                finally { _suppressEvents = false; }
+
+                await LoadBookAsync(source, target, refresh, announce);
+            }
+            catch (OperationCanceledException)
+            {
+                // 切走了，忽略
+            }
+            catch (Exception ex)
+            {
+                ClearBooks("载入失败");
+                Status("读取词库源失败：" + ex.Message, true);
+            }
+            finally
+            {
+                if (_loadCts == cts) _loading = false;
+            }
+        }
+
+        private async Task LoadBookAsync(WordBookSource source, BookRef book, bool refresh, bool announce)
+        {
+            if (book == null) return;
+
+            var subject = _settings.GetActiveSubject();
+            var cts = _loadCts;
+
+            try
+            {
+                var wordBook = await _sourceService.LoadBookAsync(source, book, refresh, cts == null ? CancellationToken.None : cts.Token);
+                if (cts != null && cts.Token.IsCancellationRequested) return;
+
+                subject.SourceId = source.Id;
+                subject.BookId = book.Id;
+                WordBookStore.SaveSettings(_settings);
+
+                ApplyBook(wordBook, book.Name, source, announce, source.Name);
+            }
+            catch (OperationCanceledException)
+            {
+                // 忽略
+            }
+            catch (Exception ex)
+            {
+                bool cached = _sourceService.HasCachedBook(source, book);
+                Status("载入词库失败：" + ex.Message + (cached ? "" : "（本地也没有缓存，请联网后点「刷新」）"), true);
+            }
+        }
+
+        private void LoadLocalBook(bool announce)
+        {
             var subject = _settings.GetActiveSubject();
             var path = WordBookStore.ResolvePath(subject.SourcePath);
 
+            if (string.IsNullOrWhiteSpace(path))
+            {
+                path = WordBookStore.ResolvePath(_settings.ActiveSubject == "chinese"
+                    ? "words/chinese.json"
+                    : "words/english.json");
+            }
+
             string error;
-            var items = WordBookStore.LoadItems(path, out error);
+            var book = WordBookStore.LoadBook(path, out error);
+
+            if (error != null && !File.Exists(path))
+            {
+                ClearItems();
+                ClearBooks("（没有本地词库）");
+                UpdateSourceInfo(Path.GetFileName(path), error, true);
+                Status("本地词库不存在：" + path + "。可以点「本地 json…」选一个，或从 docx / txt 导入。", true);
+                return;
+            }
+
+            var title = string.IsNullOrEmpty(book.Name) ? Path.GetFileNameWithoutExtension(path) : book.Name;
+            SetBookComboText(title);
+            _currentIndex = null;   // 本地词库不吃源的预设
+            ApplyBook(book, title, null, announce, WordBookStore.ToStorablePath(path));
+
+            if (error != null) Status(error, true);
+        }
+
+        /// <summary>把词库内容套进面板：词条、内嵌设置、队列。</summary>
+        private void ApplyBook(WordBook book, string title, WordBookSource source, bool announce, string detail = null)
+        {
+            StopPlayback();
+
+            _currentBook = book;
+            _currentSource = source;
 
             _items.Clear();
-            _items.AddRange(items);
+            if (book != null && book.Items != null) _items.AddRange(book.Items);
+
+            // 三层设置：源预设（快速/慢速）→ 词库自带 → 面板上的手动调整
+            var preset = _currentIndex == null ? null : _currentIndex.Settings;
+            string applied;
+            ApplyBookSettings(BookSettings.Combine(preset, book == null ? null : book.Settings),
+                out applied, preset == null || preset.IsEmpty ? null : "源预设");
+
             _engine.Load(_items, _settings.RandomOrder);
             _completed = false;
 
-            UpdateSourceInfo(subject, path, error);
+            UpdateSourceInfo(string.IsNullOrWhiteSpace(detail) ? title : detail, null, false);
             RenderCard(null);
             UpdatePlayButtons();
 
             if (announce)
-                Status(error ?? string.Format("已载入 {0} 条词条", _items.Count), error != null);
+            {
+                var message = string.Format("已载入《{0}》· {1} 条", title, _items.Count);
+                if (!string.IsNullOrEmpty(applied)) message += " · " + applied;
+                Status(message);
+            }
+            else if (!string.IsNullOrEmpty(applied))
+            {
+                Status("已套用设置：" + applied);
+            }
+            else if (_items.Count == 0)
+            {
+                Status("这个词库没有词条。", true);
+            }
         }
 
-        private void UpdateSourceInfo(SubjectSetting subject, string path, string error)
+        /// <summary>套用词库里写的听写设置；返回人类可读的说明。</summary>
+        private void ApplyBookSettings(BookSettings bookSettings, out string applied, string presetLabel = null)
         {
-            var fileName = string.IsNullOrEmpty(path) ? "（未设置）" : Path.GetFileName(path);
-            _sourceInfo.Text = error == null
-                ? string.Format("词库：{0}  ·  {1} 条", fileName, _items.Count)
-                : "词库：" + fileName + "  ·  " + error;
-            _sourceInfo.Foreground = error == null ? UiKit.Muted : UiKit.Danger;
-            _sourceInfo.ToolTip = path;
+            applied = null;
+            if (bookSettings == null) return;
+
+            var notes = new List<string>();
+            var subject = _settings.GetActiveSubject();
+
+            if (!string.IsNullOrWhiteSpace(bookSettings.PromptMode))
+            {
+                _settings.PromptMode = PromptModes.Normalize(bookSettings.PromptMode, _settings.PromptMode);
+                notes.Add("报读 " + PromptModes.LabelOf(_settings.PromptMode));
+            }
+
+            if (!string.IsNullOrWhiteSpace(bookSettings.DisplayMode))
+            {
+                _settings.DisplayMode = DisplayModes.Normalize(bookSettings.DisplayMode, _settings.DisplayMode);
+                notes.Add("显示 " + DisplayModes.LabelOf(_settings.DisplayMode));
+            }
+
+            if (!string.IsNullOrWhiteSpace(bookSettings.Language))
+            {
+                subject.Language = bookSettings.Language.Trim();
+                notes.Add(bookSettings.Language.Trim());
+            }
+
+            if (bookSettings.RepeatCount.HasValue)
+            {
+                _settings.RepeatCount = Math.Max(1, Math.Min(3, bookSettings.RepeatCount.Value));
+                notes.Add("每词 " + _settings.RepeatCount + " 遍");
+            }
+
+            if (bookSettings.IntervalSeconds.HasValue)
+            {
+                _settings.IntervalSeconds = Math.Max(1, Math.Min(60, bookSettings.IntervalSeconds.Value));
+                notes.Add("间隔 " + _settings.IntervalSeconds + " 秒");
+            }
+
+            if (bookSettings.Rate.HasValue)
+            {
+                _settings.Rate = Math.Max(-10, Math.Min(10, bookSettings.Rate.Value));
+                notes.Add("语速 " + _settings.Rate);
+            }
+
+            if (bookSettings.RandomOrder.HasValue) _settings.RandomOrder = bookSettings.RandomOrder.Value;
+            if (bookSettings.AutoAdvance.HasValue) _settings.AutoAdvance = bookSettings.AutoAdvance.Value;
+
+            if (!string.IsNullOrWhiteSpace(bookSettings.Voice))
+            {
+                bool chinese = (subject.Language ?? "").StartsWith("zh", StringComparison.OrdinalIgnoreCase);
+                if (chinese) _settings.VoiceChinese = bookSettings.Voice.Trim();
+                else _settings.VoiceEnglish = bookSettings.Voice.Trim();
+            }
+
+            if (notes.Count == 0) return;
+
+            applied = (string.IsNullOrEmpty(presetLabel) ? "" : presetLabel + " · ") + string.Join(" · ", notes);
+            ApplySettingsToWidgets();
+            RefreshVoices();
+            WordBookStore.SaveSettings(_settings);
+        }
+
+        private void FillBookCombo(SourceIndex index, WordBookSource source)
+        {
+            _bookRefs.Clear();
+            _suppressEvents = true;
+            try
+            {
+                _cmbBook.Items.Clear();
+
+                if (index == null || index.Books == null || index.Books.Count == 0)
+                {
+                    _cmbBook.Items.Add("（这个源是空的）");
+                    _cmbBook.SelectedIndex = 0;
+                    return;
+                }
+
+                foreach (var book in index.Books)
+                {
+                    if (!SubjectMatches(book.Subject)) continue;
+                    book.SourceId = source == null ? "" : source.Id;
+                    _bookRefs.Add(book);
+                    _cmbBook.Items.Add(book);
+                }
+
+                if (_bookRefs.Count == 0)
+                {
+                    _cmbBook.Items.Add("（没有" + _settings.GetActiveSubject().DisplayName + "词库）");
+                    _cmbBook.SelectedIndex = 0;
+                    return;
+                }
+
+                _cmbBook.SelectedIndex = 0;
+            }
+            finally
+            {
+                _suppressEvents = false;
+            }
+        }
+
+        private bool SubjectMatches(string subject)
+        {
+            if (string.IsNullOrWhiteSpace(subject)) return true;
+
+            var value = subject.Trim().ToLowerInvariant();
+            bool wantChinese = _settings.ActiveSubject == "chinese";
+
+            switch (value)
+            {
+                case "chinese":
+                case "zh":
+                case "cn":
+                case "语文":
+                case "中文":
+                    return wantChinese;
+                case "english":
+                case "en":
+                case "英语":
+                case "英文":
+                    return !wantChinese;
+                default:
+                    return true;
+            }
+        }
+
+        /// <summary>
+        /// 在当前学科筛出来的词库里找 BookId。
+        /// 一个源里同时有语文和英语，切学科时若沿用旧 BookId 会跨学科命中，所以只查筛过的列表。
+        /// </summary>
+        private BookRef FindBook(SourceIndex index, string bookId)
+        {
+            if (index == null || string.IsNullOrWhiteSpace(bookId)) return null;
+
+            foreach (var book in _bookRefs)
+            {
+                if (string.Equals(book.Id, bookId, StringComparison.OrdinalIgnoreCase)) return book;
+            }
+            return null;
+        }
+
+        private BookRef FirstBook(SourceIndex index)
+        {
+            return _bookRefs.Count == 0 ? null : _bookRefs[0];
+        }
+
+        private void SetBookComboLoading(string text)
+        {
+            _suppressEvents = true;
+            try
+            {
+                _cmbBook.Items.Clear();
+                _cmbBook.Items.Add(text);
+                _cmbBook.SelectedIndex = 0;
+            }
+            finally
+            {
+                _suppressEvents = false;
+            }
+        }
+
+        private void ClearBooks(string text)
+        {
+            _bookRefs.Clear();
+            SetBookComboLoading(text);
+        }
+
+        /// <summary>本地模式下把当前文件名显示在词库下拉里（它只是一个占位项）。</summary>
+        private void SetBookComboText(string text)
+        {
+            _bookRefs.Clear();
+            SetBookComboLoading(string.IsNullOrWhiteSpace(text) ? "（本地文件）" : text);
+        }
+
+        private void ClearItems()
+        {
+            StopPlayback();
+            _items.Clear();
+            _engine.Load(_items, _settings.RandomOrder);
+            _completed = false;
+            RenderCard(null);
+            UpdatePlayButtons();
+        }
+
+        private void UpdateSourceInfo(string detail, string error, bool isError)
+        {
+            if (error != null)
+            {
+                _sourceInfo.Text = "词库：" + detail + " · " + error;
+                _sourceInfo.Foreground = UiKit.Danger;
+                _sourceInfo.ToolTip = _currentSource == null ? null : _currentSource.Url;
+                return;
+            }
+
+            _sourceInfo.Text = string.Format("{0}  ·  {1} 条", detail, _items.Count);
+            _sourceInfo.Foreground = isError ? UiKit.Danger : UiKit.Muted;
+            _sourceInfo.ToolTip = _currentSource == null ? detail : _currentSource.Url;
+        }
+
+        private void OnSourceChanged()
+        {
+            if (_suppressEvents || _loading) return;
+
+            var source = _cmbSource.SelectedItem as WordBookSource;
+            if (source == null) return;
+
+            var subject = _settings.GetActiveSubject();
+            subject.SourceId = source.Id;
+            subject.BookId = "";
+            WordBookStore.SaveSettings(_settings);
+
+            if (source.Id.Length == 0)
+            {
+                ClearBooks("本地文件");
+                LoadLocalBook(true);
+                return;
+            }
+
+            _ = LoadSourceAsync(source, false, true);
+        }
+
+        private void OnBookChanged()
+        {
+            if (_suppressEvents || _loading) return;
+
+            var book = _cmbBook.SelectedItem as BookRef;
+            if (book == null) return;
+
+            var source = _cmbSource.SelectedItem as WordBookSource;
+            if (source == null || source.Id.Length == 0) return;
+
+            _ = LoadBookAsync(source, book, false, true);
+        }
+
+        private void RefreshCurrentSource()
+        {
+            var source = _cmbSource.SelectedItem as WordBookSource;
+            if (source == null) return;
+
+            if (source.Id.Length == 0)
+            {
+                LoadLocalBook(true);
+                Status("已重新读取本地词库");
+                return;
+            }
+
+            _ = LoadSourceAsync(source, true, true);
+        }
+
+        private void ManageSources()
+        {
+            var window = new SourceManagerWindow(_settings);
+            try
+            {
+                var owner = Application.Current == null ? null : Application.Current.MainWindow;
+                if (owner != null && !ReferenceEquals(owner, window) && owner.IsVisible)
+                    window.Owner = owner;
+            }
+            catch (Exception)
+            {
+                // 宿主窗口拿不到就让窗口自己居中
+            }
+
+            window.ShowDialog();
+
+            if (!window.Changed) return;
+
+            BuildSourceCombo();
+
+            var subject = _settings.GetActiveSubject();
+            if (subject.UsesSource && WordBookStore.FindSource(_settings, subject.SourceId) == null)
+            {
+                subject.SourceId = "";
+                subject.BookId = "";
+                WordBookStore.SaveSettings(_settings);
+            }
+
+            _ = OpenActiveBookAsync(false, true);
+        }
+
+        private void ChooseLocalJson()
+        {
+            var dialog = new OpenFileDialog
+            {
+                Title = "选择词库 json 文件",
+                Filter = "词库文件 (*.json)|*.json|所有文件 (*.*)|*.*",
+                CheckFileExists = true
+            };
+
+            if (dialog.ShowDialog() != true) return;
+
+            try
+            {
+                var stored = WordBookStore.ImportLocalBook(dialog.FileName);
+
+                var subject = _settings.GetActiveSubject();
+                subject.SourceId = "";
+                subject.BookId = "";
+                subject.SourcePath = WordBookStore.ToStorablePath(stored);
+                WordBookStore.SaveSettings(_settings);
+
+                _suppressEvents = true;
+                try { _cmbSource.SelectedItem = _localSource; }
+                finally { _suppressEvents = false; }
+
+                ClearBooks("本地文件");
+                LoadLocalBook(true);
+                Status("已导入：" + Path.GetFileName(stored) + "（副本已放进插件配置目录）");
+            }
+            catch (Exception ex)
+            {
+                Status("导入失败：" + ex.Message, true);
+            }
+        }
+
+        private void CancelLoad()
+        {
+            try
+            {
+                if (_loadCts != null)
+                {
+                    _loadCts.Cancel();
+                    _loadCts.Dispose();
+                    _loadCts = null;
+                }
+            }
+            catch (Exception)
+            {
+                // 忽略
+            }
         }
 
         private void SwitchSubject(string key)
@@ -474,26 +1076,10 @@ namespace IccCeDictation.Views
             _btnEnglish.SetActive(key == "english");
             _btnChinese.SetActive(key == "chinese");
 
+            BuildSourceCombo();
             RefreshVoices();
-            ReloadBook(false);
+            _ = OpenActiveBookAsync(false, false);
             Status("已切换到" + _settings.GetActiveSubject().DisplayName + "听写");
-        }
-
-        private void ChooseBookFile()
-        {
-            var dialog = new OpenFileDialog
-            {
-                Title = "选择词库 json 文件",
-                Filter = "词库文件 (*.json)|*.json|所有文件 (*.*)|*.*",
-                CheckFileExists = true
-            };
-
-            if (dialog.ShowDialog() != true) return;
-
-            var subject = _settings.GetActiveSubject();
-            subject.SourcePath = WordBookStore.ToStorablePath(dialog.FileName);
-            WordBookStore.SaveSettings(_settings);
-            ReloadBook(true);
         }
 
         private void OpenWordsFolder()
@@ -572,10 +1158,37 @@ namespace IccCeDictation.Views
             _items.AddRange(added);
 
             var subject = _settings.GetActiveSubject();
-            var path = WordBookStore.ResolvePath(subject.SourcePath);
+            string path;
+            bool switchedToLocal = false;
+
+            if (subject.UsesSource)
+            {
+                // 源里的词库是只读缓存，导入的内容另存为本地词库
+                var name = SafeLocalName(_currentBook == null || string.IsNullOrWhiteSpace(_currentBook.Name)
+                    ? subject.DisplayName + "词库"
+                    : _currentBook.Name + "（导入）");
+                path = Path.Combine(WordBookStore.WordsFolder, name + ".json");
+
+                subject.SourceId = "";
+                subject.BookId = "";
+                subject.SourcePath = WordBookStore.ToStorablePath(path);
+                switchedToLocal = true;
+
+                _suppressEvents = true;
+                try { _cmbSource.SelectedItem = _localSource; }
+                finally { _suppressEvents = false; }
+            }
+            else
+            {
+                path = WordBookStore.ResolvePath(subject.SourcePath);
+                if (string.IsNullOrWhiteSpace(path))
+                    path = Path.Combine(WordBookStore.WordsFolder, subject.DisplayName + "词库.json");
+            }
+
             try
             {
-                WordBookStore.SaveItems(path, subject.DisplayName + "词库", _settings.ActiveSubject, subject.Language, _items);
+                WordBookStore.SaveItems(path, Path.GetFileNameWithoutExtension(path), _settings.ActiveSubject,
+                    subject.Language, _items);
             }
             catch (Exception ex)
             {
@@ -583,13 +1196,26 @@ namespace IccCeDictation.Views
                 return;
             }
 
+            WordBookStore.SaveSettings(_settings);
+            ClearBooks("本地文件");
             _engine.Load(_items, _settings.RandomOrder);
             _completed = false;
-            UpdateSourceInfo(subject, path, null);
+            UpdateSourceInfo(Path.GetFileNameWithoutExtension(path), null, false);
             RenderCard(null);
             UpdatePlayButtons();
 
-            Status(string.Format("导入完成：新增 {0} 条，重复 {1} 条，跳过 {2} 行", added.Count, duplicate, skipped));
+            var message = string.Format("导入完成：新增 {0} 条，重复 {1} 条，跳过 {2} 行", added.Count, duplicate, skipped);
+            if (switchedToLocal) message += "；已另存为本地词库（源里的词库不会被改动）";
+            Status(message);
+        }
+
+        private static string SafeLocalName(string name)
+        {
+            var value = (name ?? "").Trim();
+            if (value.Length == 0) return "词库";
+
+            foreach (var c in Path.GetInvalidFileNameChars()) value = value.Replace(c, '_');
+            return value.Length > 60 ? value.Substring(0, 60) : value;
         }
 
         #endregion
@@ -676,20 +1302,30 @@ namespace IccCeDictation.Views
 
         private async Task SpeakEntryAsync(WordEntry entry, CancellationToken ct)
         {
-            var text = entry.GetSpeakText(_settings.PromptMode);
-            if (string.IsNullOrWhiteSpace(text))
+            var segments = entry.GetSpeakSegments(_settings.PromptMode);
+            if (segments.Count == 0)
                 throw new InvalidOperationException("该词条没有可朗读的内容");
 
-            var voice = TextLineParser.ContainsChinese(text) ? _settings.VoiceChinese : _settings.VoiceEnglish;
             int repeat = Math.Max(1, _settings.RepeatCount);
 
-            for (int i = 0; i < repeat; i++)
+            for (int round = 0; round < repeat; round++)
             {
-                if (i > 0) await Task.Delay(700, ct);
-                await _speech.SpeakAsync(text, voice, _settings.Rate, _settings.Volume, ct);
+                if (round > 0) await Task.Delay(900, ct);
 
-                if (!string.IsNullOrEmpty(_speech.LastWarning))
-                    Status(_speech.LastWarning, true);
+                for (int i = 0; i < segments.Count; i++)
+                {
+                    if (i > 0) await Task.Delay(650, ct);
+
+                    var text = segments[i];
+                    var voice = TextLineParser.ContainsChinese(text)
+                        ? _settings.VoiceChinese
+                        : _settings.VoiceEnglish;
+
+                    await _speech.SpeakAsync(text, voice, _settings.Rate, _settings.Volume, ct);
+
+                    if (!string.IsNullOrEmpty(_speech.LastWarning))
+                        Status(_speech.LastWarning, true);
+                }
             }
         }
 
@@ -856,29 +1492,50 @@ namespace IccCeDictation.Views
                 return;
             }
 
-            if (_settings.ShowText)
+            var mode = DisplayModes.Normalize(_settings.DisplayMode);
+
+            switch (mode)
             {
-                _cardMain.FontSize = FitFontSize(entry.Text);
-                _cardMain.Foreground = UiKit.TextBrush;
-                _cardMain.Text = entry.Text;
-                _cardSub.Text = entry.GetSubtitle();
-            }
-            else
-            {
-                _cardMain.FontSize = 26;
-                _cardMain.Foreground = UiKit.Faint;
-                _cardMain.Text = "• • •";
-                _cardSub.Text = "";
+                case DisplayModes.Hidden:
+                    _cardMain.FontSize = 26;
+                    _cardMain.Foreground = UiKit.Faint;
+                    _cardMain.Text = "• • •";
+                    _cardSub.Text = "";
+                    break;
+
+                case DisplayModes.Translation:
+                {
+                    var text = string.IsNullOrWhiteSpace(entry.Translation) ? entry.Text : entry.Translation;
+                    _cardMain.FontSize = FitFontSize(text, 30);
+                    _cardMain.Foreground = UiKit.TextBrush;
+                    _cardMain.Text = text;
+                    _cardSub.Text = string.IsNullOrWhiteSpace(entry.Translation) ? "" : entry.Hint;
+                    break;
+                }
+
+                case DisplayModes.TextTranslation:
+                    _cardMain.FontSize = FitFontSize(entry.Text, 34);
+                    _cardMain.Foreground = UiKit.TextBrush;
+                    _cardMain.Text = entry.Text;
+                    _cardSub.Text = entry.GetSubtitle();
+                    break;
+
+                default:
+                    _cardMain.FontSize = FitFontSize(entry.Text, 34);
+                    _cardMain.Foreground = UiKit.TextBrush;
+                    _cardMain.Text = entry.Text;
+                    _cardSub.Text = "";
+                    break;
             }
         }
 
-        private static double FitFontSize(string text)
+        private static double FitFontSize(string text, double max)
         {
             int length = (text ?? "").Length;
-            if (length <= 8) return 34;
-            if (length <= 14) return 28;
-            if (length <= 24) return 22;
-            return 18;
+            if (length <= 8) return max;
+            if (length <= 14) return max - 6;
+            if (length <= 24) return max - 12;
+            return max - 16;
         }
 
         private void UpdatePlayButtons()
@@ -906,14 +1563,6 @@ namespace IccCeDictation.Views
             _engine.SetShuffle(value);
             RenderCard(_engine.Current);
             Status(value ? "已开启随机顺序" : "已切换为顺序听写");
-        }
-
-        private void OnShowTextChanged(bool value)
-        {
-            if (_suppressEvents) return;
-            _settings.ShowText = value;
-            WordBookStore.SaveSettings(_settings);
-            RenderCard(_engine.Current);
         }
 
         private void OnAutoChanged(bool value)
@@ -946,9 +1595,42 @@ namespace IccCeDictation.Views
         private void OnPromptChanged()
         {
             if (_suppressEvents) return;
-            _settings.PromptMode = _cmbPrompt.SelectedIndex == 1 ? "translation" : "text";
+            int index = _cmbPrompt.SelectedIndex;
+            if (index < 0 || index >= PromptModes.All.Length) return;
+
+            _settings.PromptMode = PromptModes.All[index];
             WordBookStore.SaveSettings(_settings);
-            Status(_settings.PromptMode == "translation" ? "报读释义（听中文写英文）" : "报读原文");
+
+            switch (_settings.PromptMode)
+            {
+                case PromptModes.Translation:
+                    Status("报读释义（听中文写英文）");
+                    break;
+                case PromptModes.Both:
+                    Status("先读原文，再读释义");
+                    break;
+                case PromptModes.Spell:
+                    Status("报读单词并逐字母拼读");
+                    break;
+                default:
+                    Status("报读原文");
+                    break;
+            }
+        }
+
+        private void OnDisplayChanged()
+        {
+            if (_suppressEvents) return;
+            int index = _cmbDisplay.SelectedIndex;
+            if (index < 0 || index >= DisplayModes.All.Length) return;
+
+            _settings.DisplayMode = DisplayModes.All[index];
+            WordBookStore.SaveSettings(_settings);
+            RenderCard(_engine.Current);
+
+            Status(_settings.DisplayMode == DisplayModes.Hidden
+                ? "已隐藏文字，只朗读（适合盲听）"
+                : "显示格式：" + DisplayModes.LabelOf(_settings.DisplayMode));
         }
 
         private void OnRateChanged(object sender, RoutedPropertyChangedEventArgs<double> e)

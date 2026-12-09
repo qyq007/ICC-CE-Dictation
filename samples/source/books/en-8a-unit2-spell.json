@@ -1,0 +1,28 @@
+{
+  "schema": "iccce-dictation-book/1",
+  "id": "en-8a-unit2-spell",
+  "name": "八年级上册 Unit 2（拼读）",
+  "subject": "english",
+  "language": "en-US",
+  "version": "1.0.0",
+  "description": "报读模式设为 spell：先读单词，再逐字母拼读。适合听写拼写训练。",
+  "settings": {
+    "promptMode": "spell",
+    "displayMode": "hidden",
+    "repeatCount": 1,
+    "intervalSeconds": 8,
+    "rate": -1
+  },
+  "items": [
+    { "text": "orange", "translation": "橙子" },
+    { "text": "grape", "translation": "葡萄" },
+    { "text": "banana", "translation": "香蕉" },
+    { "text": "lemon", "translation": "柠檬" },
+    { "text": "peach", "translation": "桃子" },
+    { "text": "strawberry", "translation": "草莓" },
+    { "text": "watermelon", "translation": "西瓜" },
+    { "text": "vegetable", "translation": "蔬菜" },
+    { "text": "delicious", "translation": "美味的" },
+    { "text": "breakfast", "translation": "早餐" }
+  ]
+}

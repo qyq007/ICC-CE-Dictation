@@ -24,14 +24,78 @@ namespace IccCeDictation.Models
         public bool IsEmpty =>
             string.IsNullOrWhiteSpace(Text) && string.IsNullOrWhiteSpace(Translation);
 
-        /// <summary>按报读模式取要朗读的文本。</summary>
+        /// <summary>按报读模式取要朗读的文本（单段，兼容旧调用）。</summary>
         public string GetSpeakText(string promptMode)
         {
-            if (!string.IsNullOrWhiteSpace(Prompt)) return Prompt.Trim();
-            if (string.Equals(promptMode, "translation", StringComparison.OrdinalIgnoreCase)
-                && !string.IsNullOrWhiteSpace(Translation))
-                return Translation.Trim();
-            return (Text ?? "").Trim();
+            var segments = GetSpeakSegments(promptMode);
+            return segments.Count == 0 ? "" : string.Join(" ", segments);
+        }
+
+        /// <summary>
+        /// 按报读模式拆成若干朗读段。多段会依次朗读，每段自动挑对应语言的语音，
+        /// 所以「原文+释义」会是英文读一遍、中文再读一遍。
+        /// </summary>
+        public List<string> GetSpeakSegments(string promptMode)
+        {
+            var segments = new List<string>();
+            var mode = PromptModes.Normalize(promptMode);
+
+            if (!string.IsNullOrWhiteSpace(Prompt))
+            {
+                segments.Add(Prompt.Trim());
+                return segments;
+            }
+
+            var text = (Text ?? "").Trim();
+            var translation = (Translation ?? "").Trim();
+
+            switch (mode)
+            {
+                case PromptModes.Translation:
+                    if (translation.Length > 0) segments.Add(translation);
+                    else if (text.Length > 0) segments.Add(text);
+                    break;
+
+                case PromptModes.Both:
+                    if (text.Length > 0) segments.Add(text);
+                    if (translation.Length > 0
+                        && !string.Equals(translation, text, StringComparison.OrdinalIgnoreCase))
+                        segments.Add(translation);
+                    break;
+
+                case PromptModes.Spell:
+                    if (text.Length > 0) segments.Add(BuildSpelling(text));
+                    break;
+
+                default:
+                    if (text.Length > 0) segments.Add(text);
+                    else if (translation.Length > 0) segments.Add(translation);
+                    break;
+            }
+
+            return segments;
+        }
+
+        /// <summary>
+        /// 拼读文本："apple" → "apple, A P P L E"。
+        /// 字母用大写，SAPI 才会读字母名而不是把单个小写字母读成音素。
+        /// 中文词没有字母可拼，原样返回。
+        /// </summary>
+        public static string BuildSpelling(string text)
+        {
+            var value = (text ?? "").Trim();
+            if (value.Length == 0) return "";
+
+            var letters = new List<string>();
+            foreach (var c in value)
+            {
+                if (char.IsLetter(c) && c < 128) letters.Add(char.ToUpperInvariant(c).ToString());
+            }
+
+            if (letters.Count == 0) return value;
+            if (letters.Count == 1) return value + ", " + letters[0];
+
+            return value + ", " + string.Join(" ", letters);
         }
 
         /// <summary>卡片副标题：释义 + 备注。</summary>

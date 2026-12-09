@@ -1,0 +1,29 @@
+{
+  "schema": "iccce-dictation-book/1",
+  "id": "en-8a-unit1",
+  "name": "八年级上册 Unit 1",
+  "subject": "english",
+  "language": "en-US",
+  "version": "1.0.0",
+  "description": "卡片同时显示英文和中文释义。",
+  "settings": {
+    "promptMode": "text",
+    "displayMode": "text-translation",
+    "repeatCount": 1,
+    "intervalSeconds": 5
+  },
+  "items": [
+    { "text": "anyone", "translation": "任何人", "hint": "pron." },
+    { "text": "anywhere", "translation": "任何地方", "hint": "adv." },
+    { "text": "wonderful", "translation": "精彩的；绝妙的", "hint": "adj." },
+    { "text": "few", "translation": "不多；很少", "hint": "adj." },
+    { "text": "most", "translation": "大多数；最多", "hint": "adj." },
+    { "text": "something", "translation": "某事；某物", "hint": "pron." },
+    { "text": "nothing", "translation": "没有什么", "hint": "pron." },
+    { "text": "everyone", "translation": "每人；人人", "hint": "pron." },
+    { "text": "myself", "translation": "我自己", "hint": "pron." },
+    { "text": "yourself", "translation": "你自己", "hint": "pron." },
+    { "text": "difference", "translation": "差别；不同", "hint": "n." },
+    { "text": "activity", "translation": "活动", "hint": "n." }
+  ]
+}

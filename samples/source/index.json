@@ -1,0 +1,42 @@
+{
+  "schema": "iccce-dictation-source/1",
+  "name": "示例词库源",
+  "description": "一个源里同时放语文和英语词库，面板按当前学科过滤。settings 是这个源所有词库的默认值，词库自己的 settings 会覆盖它。",
+  "updated": "2026-12-09",
+  "settings": {
+    "rate": 2,
+    "intervalSeconds": 3
+  },
+  "books": [
+    {
+      "id": "en-8a-unit1",
+      "name": "八年级上册 Unit 1",
+      "subject": "english",
+      "language": "en-US",
+      "count": 12,
+      "version": "1.0.0",
+      "description": "听英文写英文，卡片同时显示中文释义",
+      "url": "books/en-8a-unit1.json"
+    },
+    {
+      "id": "en-8a-unit2-spell",
+      "name": "八年级上册 Unit 2（拼读）",
+      "subject": "english",
+      "language": "en-US",
+      "count": 10,
+      "version": "1.0.0",
+      "description": "报单词并逐字母拼读，适合练拼写",
+      "url": "books/en-8a-unit2-spell.json"
+    },
+    {
+      "id": "zh-7a-unit1",
+      "name": "七年级上册 第一单元",
+      "subject": "chinese",
+      "language": "zh-CN",
+      "count": 10,
+      "version": "1.0.0",
+      "description": "只报不显示，每词读两遍",
+      "url": "books/zh-7a-unit1.json"
+    }
+  ]
+}

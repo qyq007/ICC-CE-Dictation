@@ -1,8 +1,9 @@
 using System;
+using System.Collections.Generic;
 
 namespace IccCeDictation.Models
 {
-    /// <summary>单个学科的配置：词库文件 + 语言 + 显示名。</summary>
+    /// <summary>单个学科的配置：用哪个源的哪个词库 / 本地文件 + 语言 + 显示名。</summary>
     public sealed class SubjectSetting
     {
         /// <summary>学科显示名，例如 "英语" / "语文"。</summary>
@@ -11,8 +12,19 @@ namespace IccCeDictation.Models
         /// <summary>该学科默认语音语言，用于挑选本地 TTS 声音：en-US / zh-CN。</summary>
         public string Language { get; set; } = "";
 
-        /// <summary>词库 json 路径。相对路径相对于插件配置目录。</summary>
+        /// <summary>词库源 Id。为空表示用下面的本地文件。</summary>
+        public string SourceId { get; set; } = "";
+
+        /// <summary>源里的词库 Id。SourceId 非空时生效。</summary>
+        public string BookId { get; set; } = "";
+
+        /// <summary>本地词库 json 路径（SourceId 为空时使用）。相对路径相对于插件配置目录。</summary>
         public string SourcePath { get; set; } = "";
+
+        public bool UsesSource
+        {
+            get { return !string.IsNullOrWhiteSpace(SourceId); }
+        }
     }
 
     /// <summary>插件设置，持久化在插件配置目录的 dictation.settings.json。</summary>
@@ -24,22 +36,23 @@ namespace IccCeDictation.Models
         public SubjectSetting English { get; set; } = new SubjectSetting
         {
             DisplayName = "英语",
-            Language = "en-US",
-            SourcePath = "words/english.json"
+            Language = "en-US"
         };
 
         public SubjectSetting Chinese { get; set; } = new SubjectSetting
         {
             DisplayName = "语文",
-            Language = "zh-CN",
-            SourcePath = "words/chinese.json"
+            Language = "zh-CN"
         };
+
+        /// <summary>用户自己添加的词库源。官方源不在这里，由代码内置。</summary>
+        public List<WordBookSource> Sources { get; set; } = new List<WordBookSource>();
 
         /// <summary>随机顺序听写。</summary>
         public bool RandomOrder { get; set; } = true;
 
-        /// <summary>是否在面板上显示文字（关闭时只报不显示，学生盲听）。</summary>
-        public bool ShowText { get; set; }
+        /// <summary>卡片显示格式：text / text-translation / translation / hidden。</summary>
+        public string DisplayMode { get; set; } = DisplayModes.Text;
 
         /// <summary>读完一个词后自动跳到下一个。</summary>
         public bool AutoAdvance { get; set; } = true;
@@ -56,8 +69,8 @@ namespace IccCeDictation.Models
         /// <summary>音量 0 ~ 100。</summary>
         public int Volume { get; set; } = 100;
 
-        /// <summary>报读内容：text=原文，translation=释义。</summary>
-        public string PromptMode { get; set; } = "text";
+        /// <summary>报读内容：text / translation / both / spell。</summary>
+        public string PromptMode { get; set; } = PromptModes.Text;
 
         /// <summary>中文语音（按 SAPI 语音描述匹配，留空则自动选第一个中文语音）。</summary>
         public string VoiceChinese { get; set; } = "";
@@ -80,20 +93,21 @@ namespace IccCeDictation.Models
         /// <summary>补齐缺失字段，避免旧配置文件反序列化后出现 null。</summary>
         public void Normalize()
         {
-            if (English == null)
-                English = new SubjectSetting { DisplayName = "英语", Language = "en-US", SourcePath = "words/english.json" };
-            if (Chinese == null)
-                Chinese = new SubjectSetting { DisplayName = "语文", Language = "zh-CN", SourcePath = "words/chinese.json" };
+            if (English == null) English = new SubjectSetting { DisplayName = "英语", Language = "en-US" };
+            if (Chinese == null) Chinese = new SubjectSetting { DisplayName = "语文", Language = "zh-CN" };
+
             if (string.IsNullOrWhiteSpace(English.DisplayName)) English.DisplayName = "英语";
             if (string.IsNullOrWhiteSpace(Chinese.DisplayName)) Chinese.DisplayName = "语文";
             if (string.IsNullOrWhiteSpace(English.Language)) English.Language = "en-US";
             if (string.IsNullOrWhiteSpace(Chinese.Language)) Chinese.Language = "zh-CN";
-            if (string.IsNullOrWhiteSpace(English.SourcePath)) English.SourcePath = "words/english.json";
-            if (string.IsNullOrWhiteSpace(Chinese.SourcePath)) Chinese.SourcePath = "words/chinese.json";
+
             if (!string.Equals(ActiveSubject, "chinese", StringComparison.OrdinalIgnoreCase))
                 ActiveSubject = "english";
-            if (!string.Equals(PromptMode, "translation", StringComparison.OrdinalIgnoreCase))
-                PromptMode = "text";
+
+            if (Sources == null) Sources = new List<WordBookSource>();
+            PromptMode = PromptModes.Normalize(PromptMode);
+            DisplayMode = DisplayModes.Normalize(DisplayMode);
+
             if (IntervalSeconds < 1) IntervalSeconds = 1;
             if (IntervalSeconds > 60) IntervalSeconds = 60;
             if (RepeatCount < 1) RepeatCount = 1;
@@ -102,6 +116,15 @@ namespace IccCeDictation.Models
             if (Rate > 10) Rate = 10;
             if (Volume < 0) Volume = 0;
             if (Volume > 100) Volume = 100;
+        }
+
+        /// <summary>兼容旧配置：没有源、也没有本地文件时，指向内置示例词库。</summary>
+        public void EnsureDefaultBooks()
+        {
+            if (!English.UsesSource && string.IsNullOrWhiteSpace(English.SourcePath))
+                English.SourcePath = "words/english.json";
+            if (!Chinese.UsesSource && string.IsNullOrWhiteSpace(Chinese.SourcePath))
+                Chinese.SourcePath = "words/chinese.json";
         }
     }
 }

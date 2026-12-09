@@ -23,6 +23,13 @@ namespace ParserTests
             Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
 
             // 传了文件路径就只做导入预览：dotnet run --project tests/ParserTests -- 文件路径
+            if (args != null && args.Length > 0 && args[0] == "--source")
+            {
+                Console.OutputEncoding = Encoding.UTF8;
+                ProbeSource(args);
+                return 0;
+            }
+
             if (args != null && args.Length > 0)
             {
                 Console.OutputEncoding = Encoding.UTF8;
@@ -48,6 +55,14 @@ namespace ParserTests
                 TestTxtImport(workDir);
                 TestDocxImport(workDir);
                 TestJsonRoundTrip(workDir);
+                TestBookSettings(workDir);
+                TestSpelling();
+                TestSourceIndex(workDir);
+                TestOfficialSources();
+                TestSourceAddresses();
+                TestLocalSource(workDir);
+                TestSourceSanitize();
+                TestLegacySettings();
                 TestEngine();
             }
             finally
@@ -59,6 +74,102 @@ namespace ParserTests
             Console.WriteLine("通过 " + _pass + " 项，失败 " + _fail + " 项");
             return _fail == 0 ? 0 : 1;
         }
+
+        #region 源探测（命令行工具）
+
+        /// <summary>
+        /// 直接探测一个词库源：dotnet run --project tests/ParserTests -- --source &lt;url&gt; [--cache &lt;dir&gt;] [--refresh]
+        /// 也是排查"老师的源为什么载不进来"的最快手段。
+        /// </summary>
+        private static void ProbeSource(string[] args)
+        {
+            string url = null;
+            string cacheDir = Path.Combine(Path.GetTempPath(), "icc-dictation-probe");
+            bool refresh = false;
+
+            for (int i = 1; i < args.Length; i++)
+            {
+                switch (args[i])
+                {
+                    case "--cache":
+                        if (i + 1 < args.Length) cacheDir = args[++i];
+                        break;
+                    case "--refresh":
+                        refresh = true;
+                        break;
+                    default:
+                        url = args[i];
+                        break;
+                }
+            }
+
+            if (string.IsNullOrWhiteSpace(url))
+            {
+                Console.WriteLine("用法：--source <index.json 地址或目录> [--cache <缓存目录>] [--refresh]");
+                return;
+            }
+
+            var service = new WordBookSourceService(cacheDir);
+            var source = new WordBookSource { Id = "probe", Name = "探测源", Url = url };
+
+            try
+            {
+                var index = service.LoadIndexAsync(source, refresh, System.Threading.CancellationToken.None)
+                    .GetAwaiter().GetResult();
+
+                Console.WriteLine("源名称：" + (string.IsNullOrEmpty(index.Name) ? "（未命名）" : index.Name));
+                Console.WriteLine("词库数量：" + index.Books.Count);
+                Console.WriteLine("缓存目录：" + cacheDir);
+
+                foreach (var book in index.Books)
+                {
+                    Console.WriteLine(string.Format("  · [{0}] {1}（{2}）{3}",
+                        string.IsNullOrEmpty(book.Subject) ? "?" : book.Subject,
+                        book.Name,
+                        book.Count > 0 ? book.Count + " 条" : "未标注数量",
+                        book.ResolvedUrl));
+                }
+
+                if (index.Books.Count == 0) return;
+
+                var first = index.Books[0];
+                var wordBook = service.LoadBookAsync(source, first, refresh, System.Threading.CancellationToken.None)
+                    .GetAwaiter().GetResult();
+
+                Console.WriteLine();
+                Console.WriteLine("首个词库：" + first.Name + " · " + wordBook.Items.Count + " 条");
+                Console.WriteLine("内嵌设置：" + DescribeBookSettings(wordBook.Settings));
+
+                foreach (var item in wordBook.Items)
+                {
+                    Console.WriteLine("   " + item);
+                    if (--_probePreview <= 0) break;
+                }
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine("读取失败：" + ex.Message);
+            }
+        }
+
+        private static int _probePreview = 10;
+
+        private static string DescribeBookSettings(BookSettings settings)
+        {
+            if (settings == null) return "无";
+
+            var parts = new List<string>();
+            if (!string.IsNullOrWhiteSpace(settings.PromptMode)) parts.Add("报读=" + settings.PromptMode);
+            if (!string.IsNullOrWhiteSpace(settings.DisplayMode)) parts.Add("显示=" + settings.DisplayMode);
+            if (!string.IsNullOrWhiteSpace(settings.Language)) parts.Add("语言=" + settings.Language);
+            if (settings.RepeatCount.HasValue) parts.Add("遍数=" + settings.RepeatCount);
+            if (settings.IntervalSeconds.HasValue) parts.Add("间隔=" + settings.IntervalSeconds);
+            if (settings.Rate.HasValue) parts.Add("语速=" + settings.Rate);
+            if (settings.RandomOrder.HasValue) parts.Add("随机=" + settings.RandomOrder);
+            return parts.Count == 0 ? "无" : string.Join("，", parts);
+        }
+
+        #endregion
 
         #region 行解析
 
@@ -249,6 +360,437 @@ namespace ParserTests
             var sampleZh = WordBookStore.LoadItems(Path.Combine(WordBookStore.WordsFolder, "chinese.json"), out error);
             Check("示例英文词库可解析", true, sampleEn.Count > 10 && error == null);
             Check("示例中文词库可解析", true, sampleZh.Count > 10);
+        }
+
+        #endregion
+
+        #region 词库内嵌设置
+
+        private static void TestBookSettings(string workDir)
+        {
+            Section("词库内嵌设置");
+
+            var path = Path.Combine(workDir, "with-settings.json");
+            File.WriteAllText(path, @"{
+  ""schema"": ""iccce-dictation-book/1"",
+  ""name"": ""拼读练习"",
+  ""subject"": ""english"",
+  ""language"": ""en-US"",
+  ""settings"": {
+    ""promptMode"": ""spell"",
+    ""displayMode"": ""hidden"",
+    ""repeatCount"": 2,
+    ""intervalSeconds"": 6,
+    ""rate"": -2,
+    ""randomOrder"": false,
+    ""autoAdvance"": true
+  },
+  ""items"": [ { ""text"": ""apple"", ""translation"": ""苹果"" } ]
+}", new UTF8Encoding(false));
+
+            string error;
+            var book = WordBookStore.LoadBook(path, out error);
+            Check("带设置词库无错误", null, error);
+            Check("词库名", "拼读练习", book.Name);
+            Check("设置-报读模式", "spell", book.Settings == null ? "" : book.Settings.PromptMode);
+            Check("设置-显示格式", "hidden", book.Settings == null ? "" : book.Settings.DisplayMode);
+            Check("设置-遍数", 2, book.Settings == null ? -1 : book.Settings.RepeatCount);
+            Check("设置-间隔", 6, book.Settings == null ? -1 : book.Settings.IntervalSeconds);
+            Check("设置-语速", -2, book.Settings == null ? -1 : book.Settings.Rate);
+            Check("设置-随机", false, book.Settings == null ? null : book.Settings.RandomOrder);
+
+            // 中文别名 + 根节点简写
+            var alias = Path.Combine(workDir, "alias-settings.json");
+            File.WriteAllText(alias, @"{
+  ""名称"": ""别名测试"",
+  ""播报模式"": ""拼读"",
+  ""显示格式"": ""不显示"",
+  ""词条"": [ { ""单词"": ""book"", ""释义"": ""书"" } ]
+}", new UTF8Encoding(false));
+
+            var aliasBook = WordBookStore.LoadBook(alias, out error);
+            Check("中文键名-词库名", "别名测试", aliasBook.Name);
+            Check("中文键名-词条数", 1, aliasBook.Items.Count);
+            Check("中文键名-报读", "spell", aliasBook.Settings == null ? "" : aliasBook.Settings.PromptMode);
+            Check("中文键名-显示", "hidden", aliasBook.Settings == null ? "" : aliasBook.Settings.DisplayMode);
+
+            // 没有 settings 时不应凭空生成
+            var plain = Path.Combine(workDir, "plain.json");
+            File.WriteAllText(plain, @"{ ""name"": ""无设置"", ""items"": [ { ""text"": ""cat"" } ] }", new UTF8Encoding(false));
+            var plainBook = WordBookStore.LoadBook(plain, out error);
+            Check("无设置时 Settings 为空", null, plainBook.Settings);
+
+            // 写回时保留设置
+            WordBookStore.SaveItems(path, "拼读练习", "english", "en-US", book.Items);
+            var again = WordBookStore.LoadBook(path, out error);
+            Check("回写后设置仍在", "spell", again.Settings == null ? "" : again.Settings.PromptMode);
+            Check("回写后显示格式仍在", "hidden", again.Settings == null ? "" : again.Settings.DisplayMode);
+            Check("回写后条数不变", 1, again.Items.Count);
+
+            // 模式归一化
+            Check("模式别名 both", "both", PromptModes.Normalize("原文+释义"));
+            Check("模式别名 释义", "translation", PromptModes.Normalize("释义"));
+            Check("模式未知回落", "text", PromptModes.Normalize("??"));
+            Check("显示别名 文字+释义", "text-translation", DisplayModes.Normalize("文字+释义"));
+            Check("显示别名 不显示", "hidden", DisplayModes.Normalize("不显示"));
+            Check("报读标签", "拼读", PromptModes.LabelOf("spell"));
+        }
+
+        private static void TestSpelling()
+        {
+            Section("拼读与多段报读");
+
+            Check("拼读 apple", "apple, A P P L E", WordEntry.BuildSpelling("apple"));
+            Check("拼读单字母", "a, A", WordEntry.BuildSpelling("a"));
+            Check("中文不拼读", "静谧", WordEntry.BuildSpelling("静谧"));
+
+            var entry = new WordEntry { Text = "apple", Translation = "苹果" };
+
+            var text = entry.GetSpeakSegments("text");
+            Check("原文段数", 1, text.Count);
+            Check("原文内容", "apple", text.Count > 0 ? text[0] : "");
+
+            var both = entry.GetSpeakSegments("both");
+            Check("双语段数", 2, both.Count);
+            Check("双语第二段是释义", "苹果", both.Count > 1 ? both[1] : "");
+
+            var spell = entry.GetSpeakSegments("spell");
+            Check("拼读段内容", "apple, A P P L E", spell.Count > 0 ? spell[0] : "");
+
+            var translation = entry.GetSpeakSegments("translation");
+            Check("释义段内容", "苹果", translation.Count > 0 ? translation[0] : "");
+
+            var custom = new WordEntry { Text = "apple", Prompt = "请写：苹果" };
+            Check("自定义报读优先", "请写：苹果", custom.GetSpeakSegments("spell").Count > 0
+                ? custom.GetSpeakSegments("spell")[0] : "");
+
+            var noTranslation = new WordEntry { Text = "cat" };
+            Check("无释义时双语只有一段", 1, noTranslation.GetSpeakSegments("both").Count);
+        }
+
+        #endregion
+
+        #region 词库源
+
+        private static void TestSourceIndex(string workDir)
+        {
+            Section("源索引解析");
+
+            var index = WordBookSourceService.ParseIndex(@"{
+  ""schema"": ""iccce-dictation-source/1"",
+  ""name"": ""测试源"",
+  ""updated"": ""2026-12-09"",
+  ""settings"": { ""rate"": 2, ""intervalSeconds"": 3 },
+  ""books"": [
+    { ""id"": ""en-8a-u1"", ""name"": ""八上 Unit 1"", ""subject"": ""english"", ""count"": 20, ""url"": ""books/en-8a-u1.json"" },
+    { ""id"": ""zh-7a-1"", ""name"": ""七上 第一单元"", ""subject"": ""chinese"", ""url"": ""books/zh-7a-1.json"" },
+    ""books/short.json""
+  ]
+}", "https://example.org/dict/index.json");
+
+            Check("索引名", "测试源", index.Name);
+            Check("词库数", 3, index.Books.Count);
+            Check("相对地址解析(http)", "https://example.org/dict/books/en-8a-u1.json", index.Books[0].ResolvedUrl);
+            Check("学科", "english", index.Books[0].Subject);
+            Check("数量", 20, index.Books[0].Count);
+            Check("字符串简写生成 Id", "short", index.Books[2].Id);
+            Check("字符串简写名称", "short", index.Books[2].Name);
+            Check("源预设语速", 2, index.Settings == null ? -99 : (index.Settings.Rate ?? -99));
+            Check("源预设间隔", 3, index.Settings == null ? -99 : (index.Settings.IntervalSeconds ?? -99));
+            Check("源里同时有语文和英语", true,
+                index.Books.Exists(b => b.Subject == "english") && index.Books.Exists(b => b.Subject == "chinese"));
+
+            // 本地路径 + 中文键名
+            var localIndex = WordBookSourceService.ParseIndex(@"{
+  ""名称"": ""本地源"",
+  ""词库"": [ { ""名称"": ""课内词语"", ""学科"": ""chinese"", ""地址"": ""zh/words.json"" } ]
+}", @"D:\dict\index.json");
+
+            Check("本地源名", "本地源", localIndex.Name);
+            Check("本地相对路径", Path.Combine(@"D:\dict", "zh", "words.json"), localIndex.Books[0].ResolvedUrl);
+
+            // 空列表 / 坏格式
+            try
+            {
+                WordBookSourceService.ParseIndex(@"{ ""name"": ""空源"" }", "x");
+                Fail("空索引应报错");
+            }
+            catch (InvalidDataException)
+            {
+                Pass("空索引报错（提示没有词库列表）");
+            }
+        }
+
+        private static void TestOfficialSources()
+        {
+            Section("官方源（快速访问 / 慢速访问）");
+
+            Check("官方源两个", 2, OfficialSources.All.Count);
+            Check("第一个是快速", OfficialSources.FastId, OfficialSources.All[0].Id);
+            Check("第二个是慢速", OfficialSources.SlowId, OfficialSources.All[1].Id);
+            Check("快速源名字", true, OfficialSources.All[0].Name.Contains("快速"));
+            Check("慢速源名字", true, OfficialSources.All[1].Name.Contains("慢速"));
+            Check("官方源都是只读标记", true,
+                OfficialSources.All[0].IsOfficial && OfficialSources.All[1].IsOfficial);
+            Check("快速源由镜像根拼出", true,
+                OfficialSources.FastIndexUrl == OfficialSources.MirrorRoot.TrimEnd('/') + "/index.json");
+            Check("快速源仍是占位地址（等填镜像域名）", true, OfficialSources.IsPlaceholder(OfficialSources.FastIndexUrl));
+            Check("快速源名字含「访问」", true, OfficialSources.All[0].Name.Contains("快速访问"));
+            Check("慢速源名字含「访问」", true, OfficialSources.All[1].Name.Contains("慢速访问"));
+            Check("慢速源指向词库仓库", true,
+                OfficialSources.SlowIndexUrl.Contains("/Dictation-wordbank/"));
+            Check("慢速源指向 Release 索引", true,
+                OfficialSources.SlowIndexUrl.EndsWith("/releases/download/wordbanks/index.json"));
+            Check("慢速源不是占位地址", false, OfficialSources.IsPlaceholder(OfficialSources.SlowIndexUrl));
+
+            Check("旧 official-english 迁到快速", OfficialSources.FastId,
+                OfficialSources.MigrateId("official-english"));
+            Check("旧 official-chinese 迁到快速", OfficialSources.FastId,
+                OfficialSources.MigrateId("official-chinese"));
+            Check("用户源 Id 不被改写", "user-a", OfficialSources.MigrateId("user-a"));
+
+            // 源预设（快速/慢速）+ 词库自带设置：逐字段覆盖
+            var preset = new BookSettings { Rate = 2, IntervalSeconds = 3, DisplayMode = "hidden" };
+            var book = new BookSettings { IntervalSeconds = 9, PromptMode = "spell" };
+            var merged = BookSettings.Combine(preset, book);
+
+            Check("合并-词库覆盖源预设", 9, merged.IntervalSeconds ?? -1);
+            Check("合并-源预设补空缺", 2, merged.Rate ?? -1);
+            Check("合并-词库字段保留", "spell", merged.PromptMode);
+            Check("合并-源预设显示格式", "hidden", merged.DisplayMode);
+            Check("合并-词库为空时用源预设", 3, BookSettings.Combine(preset, null).IntervalSeconds ?? -1);
+            Check("合并-两层都空", true, BookSettings.Combine(null, null) == null);
+        }
+
+        private static void TestSourceAddresses()
+        {
+            Section("源地址：GitHub 目录与 base");
+
+            // 网页地址 → 能直接下载的 raw 地址
+            Check("仓库地址补 main/index.json", "https://raw.githubusercontent.com/o/r/main/index.json",
+                WordBookSourceService.NormalizeRemoteUrl("https://github.com/o/r"));
+            Check("仓库地址带 .git", "https://raw.githubusercontent.com/o/r/main/index.json",
+                WordBookSourceService.NormalizeRemoteUrl("https://github.com/o/r.git"));
+            Check("tree 地址补 index.json", "https://raw.githubusercontent.com/o/r/main/wordbanks/index.json",
+                WordBookSourceService.NormalizeRemoteUrl("https://github.com/o/r/tree/main/wordbanks"));
+            Check("blob 地址转 raw", "https://raw.githubusercontent.com/o/r/dev/wordbanks/english/a.json",
+                WordBookSourceService.NormalizeRemoteUrl("https://github.com/o/r/blob/dev/wordbanks/english/a.json"));
+            Check("raw 地址原样", "https://raw.githubusercontent.com/o/r/main/index.json",
+                WordBookSourceService.NormalizeRemoteUrl("https://raw.githubusercontent.com/o/r/main/index.json"));
+            Check("Release 地址原样", "https://github.com/o/r/releases/download/wordbanks/index.json",
+                WordBookSourceService.NormalizeRemoteUrl("https://github.com/o/r/releases/download/wordbanks/index.json"));
+            Check("别的域名原样", "https://mirror.example.net/dict/index.json",
+                WordBookSourceService.NormalizeRemoteUrl("https://mirror.example.net/dict/index.json"));
+            Check("本地路径原样", @"D://dict//index.json",
+                WordBookSourceService.NormalizeRemoteUrl(@"D://dict//index.json"));
+            Check("GitHub 地址里的词库地址也转 raw", "https://raw.githubusercontent.com/o/r/main/wordbanks/a.json",
+                WordBookSourceService.ResolveAddress("https://mirror.example.net/index.json",
+                    "https://github.com/o/r/blob/main/wordbanks/a.json"));
+
+            // 索引里的 base：Release 版索引靠它把相对地址指到 raw
+            var releaseIndex = WordBookSourceService.ParseIndex(@"{
+  ""name"": ""官方词库"",
+  ""base"": ""https://raw.githubusercontent.com/o/r/abc123/"",
+  ""books"": [
+    { ""id"": ""en-8a-unit1"", ""subject"": ""english"", ""url"": ""wordbanks/english/en-8a-unit1.json"" },
+    { ""id"": ""zh-7a-unit1"", ""subject"": ""chinese"", ""url"": ""wordbanks/chinese/zh-7a-unit1.json"" }
+  ]
+}", "https://github.com/o/r/releases/download/wordbanks/index.json");
+
+            Check("base 生效（英文）", "https://raw.githubusercontent.com/o/r/abc123/wordbanks/english/en-8a-unit1.json",
+                releaseIndex.Books[0].ResolvedUrl);
+            Check("base 生效（语文）", "https://raw.githubusercontent.com/o/r/abc123/wordbanks/chinese/zh-7a-unit1.json",
+                releaseIndex.Books[1].ResolvedUrl);
+            Check("索引 BaseUrl 记的是 base", "https://raw.githubusercontent.com/o/r/abc123/", releaseIndex.BaseUrl);
+
+            // base 没写结尾斜杠、或写成 tree 地址，都要能纠正
+            var slashless = WordBookSourceService.ParseIndex(@"{
+  ""base"": ""https://raw.githubusercontent.com/o/r/abc123"",
+  ""books"": [ { ""id"": ""a"", ""url"": ""wordbanks/a.json"" } ]
+}", "https://github.com/o/r/releases/download/wordbanks/index.json");
+            Check("base 缺斜杠自动补", "https://raw.githubusercontent.com/o/r/abc123/wordbanks/a.json",
+                slashless.Books[0].ResolvedUrl);
+
+            var treeBase = WordBookSourceService.ParseIndex(@"{
+  ""base"": ""https://github.com/o/r/tree/main"",
+  ""books"": [ { ""id"": ""a"", ""url"": ""wordbanks/a.json"" } ]
+}", "https://github.com/o/r/releases/download/wordbanks/index.json");
+            Check("base 写成 tree 地址也能用", "https://raw.githubusercontent.com/o/r/main/wordbanks/a.json",
+                treeBase.Books[0].ResolvedUrl);
+
+            // 没有 base 时仍按索引地址解析（镜像站就是这种情况）
+            var mirrorIndex = WordBookSourceService.ParseIndex(@"{
+  ""books"": [ { ""id"": ""a"", ""url"": ""wordbanks/english/a.json"" } ]
+}", "https://dict.example.net/index.json");
+            Check("镜像站相对地址", "https://dict.example.net/wordbanks/english/a.json",
+                mirrorIndex.Books[0].ResolvedUrl);
+
+            // 走一遍真实的 LoadIndexAsync：本地源也要保留 base
+            var dir = Path.Combine(Path.GetTempPath(), "icc-base-" + Guid.NewGuid().ToString("N").Substring(0, 6));
+            Directory.CreateDirectory(dir);
+            File.WriteAllText(Path.Combine(dir, "index.json"), @"{
+  ""base"": ""https://raw.githubusercontent.com/o/r/sha9/"",
+  ""books"": [ { ""id"": ""a"", ""url"": ""wordbanks/a.json"" } ]
+}");
+            var service = new WordBookSourceService(Path.Combine(dir, "cache"));
+            var loaded = service.LoadIndexAsync(
+                new WordBookSource { Id = "local-base", Url = dir }, false,
+                System.Threading.CancellationToken.None).GetAwaiter().GetResult();
+
+            Check("载入后 base 不被索引地址覆盖", "https://raw.githubusercontent.com/o/r/sha9/", loaded.BaseUrl);
+            Check("载入后词库地址按 base 解析", "https://raw.githubusercontent.com/o/r/sha9/wordbanks/a.json",
+                loaded.Books[0].ResolvedUrl);
+            try { Directory.Delete(dir, true); } catch (Exception) { }
+
+            // 绝对地址不被 base 影响
+            var absolute = WordBookSourceService.ParseIndex(@"{
+  ""base"": ""https://raw.githubusercontent.com/o/r/abc123/"",
+  ""books"": [ { ""id"": ""a"", ""url"": ""https://other.example.net/x.json"" } ]
+}", "https://x/index.json");
+            Check("绝对地址优先", "https://other.example.net/x.json", absolute.Books[0].ResolvedUrl);
+        }
+
+        private static void TestLocalSource(string workDir)
+        {
+            Section("本地源读取");
+
+            var root = Path.Combine(workDir, "source-root");
+            var books = Path.Combine(root, "books");
+            Directory.CreateDirectory(books);
+
+            File.WriteAllText(Path.Combine(books, "en.json"), @"{
+  ""name"": ""本地源英语词库"",
+  ""subject"": ""english"",
+  ""settings"": { ""promptMode"": ""both"", ""displayMode"": ""text-translation"" },
+  ""items"": [ { ""text"": ""apple"", ""translation"": ""苹果"" }, { ""text"": ""pear"", ""translation"": ""梨"" } ]
+}", new UTF8Encoding(false));
+
+            File.WriteAllText(Path.Combine(root, "index.json"), @"{
+  ""name"": ""共享目录"",
+  ""books"": [ { ""id"": ""en"", ""name"": ""英语词库"", ""subject"": ""english"", ""url"": ""books/en.json"" } ]
+}", new UTF8Encoding(false));
+
+            var service = new WordBookSourceService(Path.Combine(workDir, "cache"));
+            var source = new WordBookSource { Id = "test-local", Name = "共享目录", Url = root };
+
+            var index = service.LoadIndexAsync(source, false, System.Threading.CancellationToken.None)
+                .GetAwaiter().GetResult();
+            Check("本地源词库数", 1, index.Books.Count);
+            Check("本地源词库名", "英语词库", index.Books[0].Name);
+
+            var book = service.LoadBookAsync(source, index.Books[0], false, System.Threading.CancellationToken.None)
+                .GetAwaiter().GetResult();
+            Check("本地源词条数", 2, book.Items.Count);
+            Check("本地源内嵌设置", "both", book.Settings == null ? "" : book.Settings.PromptMode);
+
+            // 直接指向 index.json 也能用
+            var source2 = new WordBookSource { Id = "test-local-2", Url = Path.Combine(root, "index.json") };
+            var index2 = service.LoadIndexAsync(source2, false, System.Threading.CancellationToken.None)
+                .GetAwaiter().GetResult();
+            Check("直接指向 index.json", 1, index2.Books.Count);
+
+            // 不存在的目录要给出明确错误
+            var missing = new WordBookSource { Id = "missing", Url = Path.Combine(workDir, "no-such-dir") };
+            try
+            {
+                service.LoadIndexAsync(missing, false, System.Threading.CancellationToken.None).GetAwaiter().GetResult();
+                Fail("不存在的源应报错");
+            }
+            catch (FileNotFoundException ex)
+            {
+                Check("不存在时提示索引路径", true, ex.Message.Contains("index.json"));
+            }
+
+            // 缓存目录不应对本地源生效（本地直接读，不走缓存）
+            Check("本地源不写缓存", false, Directory.Exists(Path.Combine(workDir, "cache", "test-local")));
+        }
+
+        private static void TestSourceSanitize()
+        {
+            Section("用户源校验");
+
+            var settings = new DictationSettings();
+            settings.Sources.Add(new WordBookSource { Id = OfficialSources.FastId, Name = "伪造官方", Url = "https://evil.test/index.json" });
+            settings.Sources.Add(new WordBookSource { Id = "", Name = "", Url = "https://school.test/dict/index.json" });
+            settings.Sources.Add(new WordBookSource { Id = "", Name = "", Url = "" });
+            settings.Sources.Add(new WordBookSource { Id = "dup", Name = "A", Url = "https://a.test/index.json" });
+            settings.Sources.Add(new WordBookSource { Id = "dup", Name = "B", Url = "https://b.test/index.json" });
+
+            settings.Normalize();
+            WordBookStore.SanitizeSources(settings);
+
+            Check("伪造官方源被剔除", 3, settings.Sources.Count);
+            Check("空地址被剔除", true, settings.Sources.TrueForAll(s => s.Url.Length > 0));
+            Check("空 Id 自动补全", true, settings.Sources.TrueForAll(s => s.Id.Length > 0));
+            Check("Id 唯一", 3, new HashSet<string>(settings.Sources.ConvertAll(s => s.Id)).Count);
+            Check("空名称按域名补", "school.test", settings.Sources.Find(s => s.Url.Contains("school.test")).Name);
+            Check("官方源不受影响", true, OfficialSources.Find(OfficialSources.FastId) != null);
+
+            var all = WordBookStore.GetAllSources(settings);
+            Check("源列表含官方", 5, all.Count);
+            Check("官方源排在最前", OfficialSources.FastId, all[0].Id);
+
+            settings.Sources[0].Enabled = false;
+            Check("停用的源不出现在列表", 4, WordBookStore.GetAllSources(settings).Count);
+        }
+
+        #endregion
+
+        #region 旧配置兼容
+
+        private static void TestLegacySettings()
+        {
+            Section("旧配置兼容（v1.0 → v1.1）");
+
+            // v1.0 的配置：没有 Sources，只有 SourcePath + ShowText
+            File.WriteAllText(WordBookStore.SettingsPath, @"{
+  ""ActiveSubject"": ""chinese"",
+  ""English"": { ""DisplayName"": ""英语"", ""Language"": ""en-US"", ""SourcePath"": ""words/english.json"" },
+  ""Chinese"": { ""DisplayName"": ""语文"", ""Language"": ""zh-CN"", ""SourcePath"": ""D:\\我的词库\\chinese.json"" },
+  ""RandomOrder"": false,
+  ""ShowText"": false,
+  ""PromptMode"": ""text"",
+  ""IntervalSeconds"": 99,
+  ""RepeatCount"": 9
+}", new UTF8Encoding(false));
+
+            var settings = WordBookStore.LoadSettings();
+
+            Check("旧配置-学科保留", "chinese", settings.ActiveSubject);
+            Check("旧配置-本地路径保留", "D:\\我的词库\\chinese.json", settings.Chinese.SourcePath);
+            Check("旧配置-相对路径保留", "words/english.json", settings.English.SourcePath);
+            Check("旧配置-未启用源", false, settings.Chinese.UsesSource);
+            Check("旧配置-源列表为空", 0, settings.Sources.Count);
+            Check("旧配置-随机开关保留", false, settings.RandomOrder);
+            Check("旧配置-间隔被夹到 60", 60, settings.IntervalSeconds);
+            Check("旧配置-遍数被夹到 3", 3, settings.RepeatCount);
+            Check("旧配置-显示格式有默认值", "text", settings.DisplayMode);
+
+            // 新配置里的 Sources 能正确往返
+            settings.Sources.Add(new WordBookSource { Id = "user-a", Name = "学校", Url = "https://school.test/index.json" });
+            settings.English.SourceId = "user-a";
+            settings.English.BookId = "en-1";
+            WordBookStore.SaveSettings(settings);
+
+            var reloaded = WordBookStore.LoadSettings();
+            Check("往返-源保留", 1, reloaded.Sources.Count);
+            Check("往返-源地址", "https://school.test/index.json", reloaded.Sources[0].Url);
+            Check("往返-学科指向源", "user-a", reloaded.English.SourceId);
+            Check("往返-词库 Id", "en-1", reloaded.English.BookId);
+            Check("往返-语言", "en-US", reloaded.English.Language);
+
+            // v1.1 按学科分的官方源 → v1.2 统一到「快速」源
+            File.WriteAllText(WordBookStore.SettingsPath, @"{
+  ""ActiveSubject"": ""english"",
+  ""English"": { ""DisplayName"": ""英语"", ""Language"": ""en-US"", ""SourceId"": ""official-english"", ""BookId"": ""en-8a-u1"" },
+  ""Chinese"": { ""DisplayName"": ""语文"", ""Language"": ""zh-CN"", ""SourceId"": ""official-chinese"", ""BookId"": ""zh-7a-1"" }
+}", new UTF8Encoding(false));
+
+            var migrated = WordBookStore.LoadSettings();
+            Check("迁移-英语指向快速源", OfficialSources.FastId, migrated.English.SourceId);
+            Check("迁移-语文指向快速源", OfficialSources.FastId, migrated.Chinese.SourceId);
+            Check("迁移-词库 Id 保留", "en-8a-u1", migrated.English.BookId);
+            Check("迁移-能按 Id 找到源", true, WordBookStore.FindSource(migrated, migrated.Chinese.SourceId) != null);
         }
 
         #endregion

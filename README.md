@@ -1,8 +1,8 @@
 # 听写助手 · ICC-CE 插件
 
 语文 / 英语课堂听写插件，为 [ICC-CE（InkCanvasForClass）](https://docs.iccce.ink/cn/dev/plugin/overview) 开发。
-主界面工具栏上多一个「听写」按钮，点开就能报听写：本地语音合成朗读、分学科词库、随机顺序、
-docx / txt 一键导入、可选是否在屏幕上显示文字。
+主界面工具栏上多一个「听写」按钮，点开就能报听写：本地语音合成朗读、分学科词库、
+**像插件市场一样的词库源**、随机顺序、docx / txt 一键导入、可选是否在屏幕上显示文字。
 
 ![面板](docs/images/panel-english.png)
 
@@ -12,21 +12,24 @@ docx / txt 一键导入、可选是否在屏幕上显示文字。
 
 | 需求 | 实现 |
 | --- | --- |
-| 分学科指定单词源 JSON | 英语 / 语文各一套词库文件，路径在面板里可换；格式见 [docs/词库格式.md](docs/词库格式.md) |
+| 分学科指定单词源 JSON | 英语 / 语文各自记一个「源 + 词库」，切换学科时词库、语音、语言一起切 |
+| 词库源像插件市场 | 一个 `index.json` 就是一个源，语文和英语放在同一个源里按学科过滤；内置两个**只读官方源**（快速访问走虚拟主机镜像、慢速访问走词库仓库的 GitHub Release，内容相同只差取数路径），用户可自建源并在所有源之间切换 |
+| 用户上传自己的 json | 「本地 json…」选文件即导入（副本存进插件配置目录）；也能从 docx / txt 导入后另存 |
+| 词库自带播报模式 / 格式 | 词库里的 `settings` 可指定报读方式、显示格式、遍数、间隔、语速，载入即生效 |
 | 主界面显示听写组件 | 浮动工具栏「听写」按钮 + 弹层面板（宿主标题栏、关闭按钮为原生样式），`GetMainView()` 返回同一面板 |
 | 报听写时调用本地语音合成 | Windows 自带 SAPI 5（`SAPI.SpVoice`），零外部依赖，离线可用 |
 | 随机顺序听写 | 「随机顺序」开关，整轮洗牌且新一轮不与上一轮末尾重复；关掉即按词库原顺序 |
-| 切换中英文听写 | 「英语 / 语文」切换，词库、语音、语言一起切换 |
+| 切换中英文听写 | 「英语 / 语文」切换；中英文混排时按文本自动换语音 |
 | 自动从 docx / txt 读取英文-中文 | 「从 docx / txt 导入…」，支持表格、序号、多种分隔符、GB18030 编码，自动去重 |
-| 指定是否显示文字 | 「显示文字」开关：关闭时卡片只显示 `• • •`，学生盲听 |
+| 指定是否显示文字 | 「显示」四档：`文字` / `文字+释义` / `仅释义` / `不显示`（盲听） |
 
 其他细节：
 
+- 报读四档：`原文` / `释义`（听中文写英文）/ `原文+释义`（中英各读一遍）/ `拼读`（`apple, A P P L E`）
 - 每个词可重复朗读 1~3 遍，词间间隔 2~15 秒可调，读完自动跳下一个（可关）
-- 「报读」可切换 `原文` / `释义`——选「释义」就是**听中文写英文**
 - 语速 −10~+10 可调，语音可在已安装的中英文语音里任选，带「试听」
-- 中英文混排自动换语音：读到中文用中文语音，读到英文用英文语音
 - 「重读 / 上一个 / 下一个」随时手动干预
+- 词库源内容本地缓存，断网照用；点「刷新」才强制联网
 - 设置、词库都自动保存，下次打开保持上次状态
 
 ---
@@ -44,7 +47,7 @@ docx / txt 一键导入、可选是否在屏幕上显示文字。
 ## 构建
 
 ```powershell
-cd F:\ICC-CE-Dictation
+cd E:\Documents\GitHub\ICC-CE-Dictation
 
 # 只构建
 dotnet build src\IccCeDictation\IccCeDictation.csproj -c Release
@@ -83,21 +86,25 @@ IccCeDictation.deps.json
 ## 使用
 
 1. 点工具栏「听写」，弹出面板
-2. 选学科（英语 / 语文）——各自读自己的词库
-3. 第一次用会看到示例词库（20 条）。换成自己的词库：点「选择词库…」选 json，或者用「从 docx / txt 导入…」
-4. 决定「显示文字」开还是关（关掉 = 盲听）
+2. 选学科（英语 / 语文）
+3. 选「源」→ 选「词库」。第一次用会看到内置示例词库；没有配置官方源时用本地文件即可
+4. 决定「显示」档位与「报读」方式（词库里写了就自动套用）
 5. 点「开始听写」
 
-面板上的其他开关：
+### 面板控件
 
 | 控件 | 作用 |
 | --- | --- |
+| 源 | `本地文件` / 官方源 · 快速访问 / 官方源 · 慢速访问 / 自己添加的源 |
+| 刷新 | 强制联网更新当前源的索引与词库 |
+| 管理源… | 添加、编辑、停用、删除自己的源（官方源只读） |
+| 词库 | 当前源里符合本学科的词库 |
+| 本地 json… | 选一个 json 导入（副本存进配置目录） |
 | 随机顺序 | 洗牌；关掉按词库顺序 |
-| 显示文字 | 关掉后卡片只显示 `• • •` |
 | 自动下一个 | 读完自动跳词；关掉则读完停住，手动点「下一个」 |
-| 每词朗读 | 1 / 2 / 3 遍 |
-| 间隔 | 自动跳词的等待时间 |
-| 报读 | `原文` 读 text；`释义` 读 translation（听中文写英文） |
+| 每词朗读 / 间隔 | 1~3 遍；2~15 秒 |
+| 报读 | `原文` / `释义` / `原文+释义` / `拼读` |
+| 显示 | `文字` / `文字+释义` / `仅释义` / `不显示` |
 | 语速 | −10 慢 ~ +10 快 |
 | 语音 | 当前语言的可用语音，可「试听」 |
 | 打开词库文件夹 | 直达配置目录，方便手工编辑 json |
@@ -106,9 +113,15 @@ IccCeDictation.deps.json
 
 ```json
 {
-  "name": "八年级英语 Unit 1",
+  "name": "八年级上册 Unit 1",
   "subject": "english",
   "language": "en-US",
+  "settings": {
+    "promptMode": "text",
+    "displayMode": "text-translation",
+    "repeatCount": 1,
+    "intervalSeconds": 5
+  },
   "items": [
     { "text": "anyone", "translation": "任何人", "hint": "pron." },
     { "text": "wonderful", "translation": "精彩的；绝妙的", "hint": "adj." }
@@ -117,10 +130,57 @@ IccCeDictation.deps.json
 ```
 
 `text` 是要听写的内容，`translation` 是释义，`hint` 是备注（可省）。
-根节点直接写数组、词条写成 `"apple 苹果"` 字符串、用 `word`/`meaning` 之类的别名字段也都能读。
+`settings` 可选，写了就在载入时套用。根节点直接写数组、词条写成 `"apple 苹果"` 字符串、
+用 `word`/`meaning` 之类的别名字段也都能读。
 
-完整字段表、别名、可简化的写法、导入规则见 **[docs/词库格式.md](docs/词库格式.md)**。
-`samples/` 下有可直接用的 `english.json`、`chinese.json` 和用于测试导入的 `示例词表.docx`。
+- 完整字段表、别名、可简化写法、导入规则 → **[docs/词库格式.md](docs/词库格式.md)**
+- 怎么发一个词库源、官方源地址怎么配、`base` 怎么用 → **[docs/词库源.md](docs/词库源.md)**
+- 官方词库怎么加、PR 自动审批、镜像包怎么上传 → **[docs/词库仓库.md](docs/词库仓库.md)**（数据在独立仓库）
+- 老师用的 JSON 生成器 → **[web/index.html](web/index.html)**（单文件，可直接托管；
+  同一份内容也部署在词库仓库根目录，另有纯文本版 **[web/index.md](web/index.md)**，方便贴到文档站或公众号）
+- 示例：`samples/english.json`、`samples/chinese.json`、`samples/示例词表.docx`、
+  `samples/source/`（一个完整的源目录，含 index.json 与 books/）
+
+![JSON 生成器](docs/images/generator.png)
+
+![词库源管理](docs/images/source-manager.png)
+
+### 做一个词库源
+
+```
+你的网站 / 共享目录
+├─ index.json
+└─ books/
+   ├─ en-8a-unit1.json
+   └─ zh-7a-unit1.json
+```
+
+`index.json`：
+
+```json
+{
+  "name": "示例词库源",
+  "settings": { "displayMode": "hidden", "intervalSeconds": 8 },
+  "books": [
+    { "id": "en-8a-unit1", "name": "八年级上册 Unit 1", "subject": "english",
+      "count": 12, "url": "wordbanks/english/en-8a-unit1.json" },
+    { "id": "zh-7a-unit1", "name": "七年级上册 第一单元", "subject": "chinese",
+      "count": 10, "url": "wordbanks/chinese/zh-7a-unit1.json" }
+  ]
+}
+```
+
+`settings` 是这个源所有词库的默认值，词库自己的 `settings` 可以覆盖它。
+`base` 可选，用来把相对地址指到别的根（官方慢速源的索引放在 Release 里，就靠它指到 raw）。
+
+官方两个源的内容完全一样，只是取数路径不同：快速访问走作者的虚拟主机镜像站（手动上传），
+慢速访问直接读词库仓库 Release 里的索引。地址在
+`src/IccCeDictation/Services/OfficialSources.cs` 顶部改（`MirrorRoot` / `SlowIndexUrl`），
+改完重新打包；用户在界面上改不动它。
+
+词库数据放在独立仓库 **[Dictation-wordbank](https://github.com/qyq007/Dictation-wordbank)**：
+加词库、提 PR、自动审批、索引发布、镜像包上传一整套见
+**[docs/词库仓库.md](docs/词库仓库.md)**。
 
 ---
 
@@ -128,10 +188,14 @@ IccCeDictation.deps.json
 
 ```
 <ICC-CE 目录>\PluginConfigs\com.iccce.dictation\
-├─ dictation.settings.json   设置（当前学科、词库路径、语音、语速、开关状态）
-└─ words\
-   ├─ english.json           英语词库（首次运行自动生成示例）
-   └─ chinese.json           语文词库
+├─ dictation.settings.json   设置（学科、源、词库、语音、语速、开关状态）
+├─ words\                    本地词库 / 导入的词库
+│  ├─ english.json           示例（首次运行生成）
+│  └─ chinese.json
+└─ sources\                  源索引与词库缓存
+   ├─ official-fast\
+   ├─ official-slow\
+   └─ user-xxxxxxxx\
 ```
 
 实际路径由宿主通过 `PluginConfigFolder` 提供，插件启动时会把它写进 `PluginLogs\` 的日志里，
@@ -161,6 +225,7 @@ IccCeDictation.deps.json
 
 - JSON 用 `System.Text.Json`
 - docx 用 `System.IO.Compression` + `System.Xml.Linq` 直接读 `word/document.xml`
+- 网络用 `System.Net.Http`（BCL 自带）
 - 语音走 COM 互操作调 SAPI（`System.Speech` 是 NuGet 包、WinRT 投影会引入被明令禁止的
   `Microsoft.Windows.SDK.NET.dll`，都不能用）
 
@@ -179,6 +244,14 @@ SDK 不暴露 `MainWindow`，插件往主界面放东西只有 `RegisterToolbarI
 朗读用异步标志 + 轮询 `RunningState`：先等它真的进入「正在朗读」（异步朗读有启动延迟），
 再连续两次读到空闲才算读完（多词短语中间的停顿不会误判）。
 
+**5. 官方源不进配置文件。**
+官方源写死在 `OfficialSources`，运行时与用户源合并成列表。这样「用户改不动官方源」是结构上成立的，
+不是靠界面禁用按钮；配置里伪造 `official-` 前缀的源会在读取时被丢弃。
+
+**6. 缓存优先、手动刷新。**
+远程索引和词库都落盘到 `sources\<源Id>\`，默认读缓存，点「刷新」才强制联网。
+课堂上网络不可靠，宁可给旧词库也不能转圈。
+
 ---
 
 ## 目录结构
@@ -187,35 +260,51 @@ SDK 不暴露 `MainWindow`，插件往主界面放东西只有 `RegisterToolbarI
 ICC-CE-Dictation/
 ├─ src/IccCeDictation/
 │  ├─ IccCeDictation.csproj      目标框架 / SDK 引用 / 打包开关
-│  ├─ manifest.json              插件清单（Id、入口 dll、API 版本）
+│  ├─ manifest.json              插件清单（Id、入口 dll、API 版本、权限）
 │  ├─ DictationPlugin.cs         入口：注册工具栏项、构造按钮与弹窗
-│  ├─ Models/                    WordEntry、WordBook、DictationSettings
+│  ├─ Models/
+│  │  ├─ WordEntry.cs            词条 + 拼读 / 多段报读
+│  │  ├─ WordBook.cs             词库 + 内嵌设置
+│  │  ├─ WordBookSource.cs       源、索引、词库条目、内嵌设置模型
+│  │  ├─ DictationModes.cs       报读模式 / 显示格式的取值与别名
+│  │  └─ DictationSettings.cs    设置（学科、源、开关）
 │  ├─ Services/
 │  │  ├─ TextLineParser.cs       「英文 中文」行解析
 │  │  ├─ DocumentImporter.cs     txt / docx 导入
-│  │  ├─ WordBookStore.cs        词库与设置的读写、示例词库
+│  │  ├─ WordBookStore.cs        词库与设置的读写、源列表、示例词库
+│  │  ├─ WordBookSourceService.cs 源索引 / 词库拉取、缓存、离线回退
+│  │  ├─ OfficialSources.cs      两个官方源地址（发版前改这里）
 │  │  ├─ SpeechService.cs        SAPI 本地语音合成
 │  │  └─ DictationEngine.cs      听写队列（随机 / 顺序 / 上一个下一个）
 │  └─ Views/
 │     ├─ UiKit.cs                控件工厂、扁平按钮
-│     └─ DictationPanel.cs       主面板
-├─ samples/                      示例词库 + 示例 docx
-├─ docs/词库格式.md               JSON 格式说明
+│     ├─ DictationPanel.cs       主面板
+│     └─ SourceManagerWindow.cs  源管理窗口
+├─ web/index.html                老师用的 JSON 生成器（单文件，可直接托管）
+├─ samples/                      示例词库 / 示例 docx / 完整示例源
+├─ docs/                         词库格式、词库源、词库仓库说明
 ├─ tools/pack.ps1                构建 + 打包 + 可选安装
 └─ tests/
-   ├─ ParserTests/               行解析 / 导入 / json / 队列（53 项断言，无 UI 依赖）
-   ├─ UiSmoke/                   语音引擎冒烟 + 面板渲染成 PNG
+   ├─ ParserTests/               行解析 / 导入 / json / 源 / 队列（171 项断言，无 UI 依赖）
+   ├─ UiSmoke/                   语音引擎冒烟 + 面板与源管理窗口渲染成 PNG
    └─ HostUiSmoke/               真实构造宿主控件，验证按钮与弹窗外壳
 ```
+
+词库数据不在本仓库，在 **[Dictation-wordbank](https://github.com/qyq007/Dictation-wordbank)**：
+那边管 `wordbanks/`、索引脚本、PR 自动审批和镜像包，本仓库只负责读它的索引。
 
 ## 测试
 
 ```powershell
-# 逻辑测试（53 项）
+# 逻辑测试（171 项）
 dotnet run --project tests/ParserTests
 
 # 预览某个 docx / txt 会解析成什么
 dotnet run --project tests/ParserTests -- "samples\示例词表.docx"
+
+# 探测一个词库源（排查老师那边的源为什么载不进来）
+dotnet run --project tests/ParserTests -- --source "https://你的域名/index.json"
+dotnet run --project tests/ParserTests -- --source "D:\共享词库" --refresh
 
 # 语音 + 面板渲染（输出 PNG 到 bin\...\shots\）
 dotnet run --project tests/UiSmoke
@@ -229,4 +318,5 @@ dotnet run --project tests/HostUiSmoke
 - 只支持 `.docx`，旧版 `.doc` 请在 Word 里另存为 `.docx`
 - 朗读语言按文本内容自动判断（含中文用中文语音），不支持逐条手工指定语音
 - 面板宽度固定 496px，未做窄屏自适应
+- 源索引没有增量更新：判断是否有新版靠手动「刷新」
 - 弹窗关闭后再打开会保留上次进度（这是有意的，方便课中被打断后继续）

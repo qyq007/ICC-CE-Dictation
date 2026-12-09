@@ -15,10 +15,14 @@
     <Compile Include="Program.cs" />
     <Compile Include="..\..\src\IccCeDictation\Models\WordEntry.cs" Link="Models\WordEntry.cs" />
     <Compile Include="..\..\src\IccCeDictation\Models\WordBook.cs" Link="Models\WordBook.cs" />
+    <Compile Include="..\..\src\IccCeDictation\Models\WordBookSource.cs" Link="Models\WordBookSource.cs" />
+    <Compile Include="..\..\src\IccCeDictation\Models\DictationModes.cs" Link="Models\DictationModes.cs" />
     <Compile Include="..\..\src\IccCeDictation\Models\DictationSettings.cs" Link="Models\DictationSettings.cs" />
     <Compile Include="..\..\src\IccCeDictation\Services\TextLineParser.cs" Link="Services\TextLineParser.cs" />
     <Compile Include="..\..\src\IccCeDictation\Services\DocumentImporter.cs" Link="Services\DocumentImporter.cs" />
     <Compile Include="..\..\src\IccCeDictation\Services\WordBookStore.cs" Link="Services\WordBookStore.cs" />
+    <Compile Include="..\..\src\IccCeDictation\Services\WordBookSourceService.cs" Link="Services\WordBookSourceService.cs" />
+    <Compile Include="..\..\src\IccCeDictation\Services\OfficialSources.cs" Link="Services\OfficialSources.cs" />
     <Compile Include="..\..\src\IccCeDictation\Services\DictationEngine.cs" Link="Services\DictationEngine.cs" />
   </ItemGroup>
 

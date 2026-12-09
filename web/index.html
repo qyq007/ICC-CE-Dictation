@@ -1,0 +1,1391 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>听写词库生成器 · ICC-CE 听写助手</title>
+<!--
+  单文件页面：不联网、不上传任何数据，可直接丢到任意静态主机。
+  部署副本在 Dictation-wordbank 仓库根目录（与插件仓库 web/index.html 内容一致）。
+  两个标签页：
+    做词库   —— 老师用：粘词表 → 出 json
+    合并索引 —— 维护者用：拖入 wordbanks/ 里的 json → 出 index.json（虚拟主机手动上传用）
+-->
+<style>
+  :root {
+    --accent: #2F6FEB;
+    --accent-dark: #1F5BD0;
+    --text: #1B1F24;
+    --muted: #6B7280;
+    --faint: #9AA3AF;
+    --border: #E3E8EF;
+    --bg: #F6F8FC;
+    --card: #FFFFFF;
+    --chip: #F1F4F9;
+    --ok: #1A7F45;
+    --ok-bg: #E9F7EF;
+    --warn: #B45309;
+    --warn-bg: #FEF4E6;
+    --danger: #D93025;
+    --danger-bg: #FDECEA;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: "Microsoft YaHei UI", "Microsoft YaHei", -apple-system, "Segoe UI", sans-serif;
+    font-size: 14px;
+    line-height: 1.6;
+  }
+  header {
+    background: var(--card);
+    border-bottom: 1px solid var(--border);
+    padding: 16px 24px 0;
+  }
+  .wrap { max-width: 1120px; margin: 0 auto; }
+  .brand { display: flex; align-items: baseline; gap: 14px; flex-wrap: wrap; }
+  h1 { font-size: 18px; margin: 0; font-weight: 600; }
+  header p { margin: 0; color: var(--muted); font-size: 12.5px; }
+  .tabs { display: flex; gap: 4px; margin-top: 14px; }
+  .tab {
+    background: transparent;
+    border: 0;
+    border-bottom: 2px solid transparent;
+    border-radius: 0;
+    padding: 8px 14px;
+    font-size: 13.5px;
+    color: var(--muted);
+    cursor: pointer;
+  }
+  .tab:hover { background: transparent; color: var(--text); }
+  .tab.active { color: var(--accent); border-bottom-color: var(--accent); font-weight: 600; }
+  main { padding: 22px 24px 48px; }
+  .grid {
+    display: grid;
+    grid-template-columns: minmax(340px, 420px) minmax(0, 1fr);
+    gap: 18px;
+    align-items: start;
+  }
+  @media (max-width: 900px) {
+    .grid { grid-template-columns: 1fr; }
+  }
+  .card {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 16px 18px;
+  }
+  .card + .card { margin-top: 18px; }
+  .card h2 {
+    font-size: 13px;
+    font-weight: 600;
+    margin: 0 0 12px;
+    color: var(--text);
+    letter-spacing: .2px;
+  }
+  .card h2 span { color: var(--faint); font-weight: 400; font-size: 12px; margin-left: 6px; }
+  label.field { display: block; margin-bottom: 12px; }
+  label.field > span { display: block; font-size: 12px; color: var(--muted); margin-bottom: 5px; }
+  input[type=text], select, textarea {
+    width: 100%;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 7px 9px;
+    font-family: inherit;
+    font-size: 13px;
+    color: var(--text);
+    background: #fff;
+    outline: none;
+  }
+  input[type=text]:focus, select:focus, textarea:focus {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 3px rgba(47,111,235,.12);
+  }
+  textarea {
+    min-height: 240px;
+    resize: vertical;
+    line-height: 1.7;
+    font-family: Consolas, "Courier New", monospace;
+    font-size: 13px;
+  }
+  .row { display: flex; gap: 10px; }
+  .row > * { flex: 1; min-width: 0; }
+  .checks { display: flex; gap: 18px; flex-wrap: wrap; margin-top: -4px; }
+  .checks label { display: flex; align-items: center; gap: 6px; font-size: 13px; cursor: pointer; }
+  .hint { font-size: 12px; color: var(--muted); margin: 8px 0 0; }
+  .hint code { background: var(--chip); padding: 1px 5px; border-radius: 4px; font-size: 11.5px; }
+  .toolbar { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
+  button {
+    font-family: inherit;
+    font-size: 13px;
+    border: 0;
+    border-radius: 8px;
+    padding: 8px 14px;
+    cursor: pointer;
+    background: var(--chip);
+    color: var(--text);
+    transition: background .15s, color .15s;
+  }
+  button:hover { background: #E4EBF7; }
+  button.primary { background: var(--accent); color: #fff; }
+  button.primary:hover { background: var(--accent-dark); }
+  button.ghost { background: transparent; border: 1px solid var(--border); }
+  pre#json, pre#indexJson {
+    margin: 0;
+    background: #0F172A;
+    color: #E2E8F0;
+    border-radius: 10px;
+    padding: 14px 16px;
+    overflow: auto;
+    max-height: 460px;
+    font-family: Consolas, "Courier New", monospace;
+    font-size: 12.5px;
+    line-height: 1.65;
+    tab-size: 2;
+  }
+  .stat { display: flex; gap: 16px; flex-wrap: wrap; font-size: 12.5px; color: var(--muted); margin-top: 10px; }
+  .stat b { color: var(--text); font-weight: 600; }
+  .stat .warn { color: var(--warn); }
+  .stat .danger { color: var(--danger); }
+  table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--border); vertical-align: top; }
+  th { color: var(--muted); font-weight: 500; font-size: 12px; }
+  td.num { color: var(--faint); width: 34px; }
+  .preview-scroll { max-height: 260px; overflow: auto; }
+  .empty { color: var(--faint); font-size: 12.5px; padding: 10px 0; }
+  .toast {
+    position: fixed;
+    left: 50%;
+    bottom: 28px;
+    transform: translate(-50%, 20px);
+    background: #111827;
+    color: #fff;
+    padding: 9px 16px;
+    border-radius: 8px;
+    font-size: 13px;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity .2s, transform .2s;
+    z-index: 20;
+  }
+  .toast.show { opacity: 1; transform: translate(-50%, 0); }
+  .pill {
+    display: inline-block;
+    font-size: 11px;
+    padding: 1px 7px;
+    border-radius: 999px;
+    background: #EAF1FF;
+    color: var(--accent);
+    margin-left: 6px;
+    vertical-align: 1px;
+  }
+  /* ── 合并索引页 ── */
+  .drop {
+    border: 1.5px dashed var(--border);
+    border-radius: 10px;
+    padding: 22px 16px;
+    text-align: center;
+    color: var(--muted);
+    font-size: 13px;
+    background: #FBFCFE;
+    transition: border-color .15s, background .15s;
+    cursor: pointer;
+  }
+  .drop:hover, .drop.over { border-color: var(--accent); background: #F4F8FF; }
+  .drop b { color: var(--text); font-weight: 600; }
+  .drop small { display: block; color: var(--faint); font-size: 11.5px; margin-top: 4px; }
+  .filelist { max-height: 320px; overflow: auto; margin-top: 12px; }
+  .badge {
+    display: inline-block;
+    font-size: 11px;
+    padding: 0 6px;
+    border-radius: 4px;
+    white-space: nowrap;
+  }
+  .badge.ok { color: var(--ok); background: var(--ok-bg); }
+  .badge.warn { color: var(--warn); background: var(--warn-bg); }
+  .badge.bad { color: var(--danger); background: var(--danger-bg); }
+  .issues { margin: 10px 0 0; padding-left: 18px; font-size: 12px; color: var(--danger); max-height: 180px; overflow: auto; }
+  .issues li { margin: 2px 0; }
+  .issues.warn { color: var(--warn); }
+  .path { font-family: Consolas, "Courier New", monospace; font-size: 12px; color: var(--text); word-break: break-all; }
+  .path small { color: var(--faint); font-family: inherit; }
+</style>
+</head>
+<body>
+<header>
+  <div class="wrap">
+    <div class="brand">
+      <h1>听写词库生成器</h1>
+      <p>粘词表出 json；维护者还能顺手合并出 index.json。<span class="pill">ICC-CE 听写助手</span></p>
+    </div>
+    <nav class="tabs">
+      <button class="tab active" data-tab="book">做词库</button>
+      <button class="tab" data-tab="index">合并索引</button>
+    </nav>
+  </div>
+</header>
+
+<main>
+<div class="wrap">
+
+  <!-- ══════════ 标签页一：做词库 ══════════ -->
+  <section id="tab-book">
+    <div class="grid">
+      <!-- 左：设置 -->
+      <div>
+        <div class="card">
+          <h2>词库信息</h2>
+          <label class="field">
+            <span>词库名称</span>
+            <input type="text" id="bookName" placeholder="例如：八年级上册 Unit 1" value="八年级上册 Unit 1">
+          </label>
+          <div class="row">
+            <label class="field">
+              <span>学科</span>
+              <select id="subject">
+                <option value="english">英语</option>
+                <option value="chinese">语文</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>语言 / 语音</span>
+              <select id="language">
+                <option value="en-US">英文（en-US）</option>
+                <option value="zh-CN">中文（zh-CN）</option>
+              </select>
+            </label>
+          </div>
+          <label class="field" style="margin-bottom:0">
+            <span>备注（可选）</span>
+            <input type="text" id="description" placeholder="例如：第 3 课时，共 20 词">
+          </label>
+        </div>
+
+        <div class="card">
+          <h2>听写设置 <span>载入词库时自动套用</span></h2>
+          <div class="row">
+            <label class="field">
+              <span>报读什么</span>
+              <select id="promptMode">
+                <option value="text">原文</option>
+                <option value="translation">释义</option>
+                <option value="both">原文 + 释义</option>
+                <option value="spell">拼读（逐字母）</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>卡片显示</span>
+              <select id="displayMode">
+                <option value="text">文字</option>
+                <option value="text-translation">文字 + 释义</option>
+                <option value="translation">仅释义</option>
+                <option value="hidden">不显示</option>
+              </select>
+            </label>
+          </div>
+          <div class="row">
+            <label class="field">
+              <span>每词朗读</span>
+              <select id="repeatCount">
+                <option value="1">1 遍</option>
+                <option value="2">2 遍</option>
+                <option value="3">3 遍</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>间隔</span>
+              <select id="intervalSeconds">
+                <option value="3">3 秒</option>
+                <option value="4">4 秒</option>
+                <option value="5" selected>5 秒</option>
+                <option value="6">6 秒</option>
+                <option value="8">8 秒</option>
+                <option value="10">10 秒</option>
+                <option value="15">15 秒</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>语速</span>
+              <select id="rate">
+                <option value="-3">很慢</option>
+                <option value="-2">慢</option>
+                <option value="0" selected>正常</option>
+                <option value="2">快</option>
+                <option value="4">很快</option>
+              </select>
+            </label>
+          </div>
+          <div class="checks">
+            <label><input type="checkbox" id="randomOrder" checked> 随机顺序</label>
+            <label><input type="checkbox" id="autoAdvance" checked> 自动下一个</label>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2>词表 <span>一行一个词</span></h2>
+          <textarea id="input" spellcheck="false" placeholder="apple 苹果&#10;banana 香蕉&#10;1. orange 橙子&#10;pear——梨"></textarea>
+          <div class="toolbar">
+            <button class="primary" id="btnParse">生成 json</button>
+            <button id="btnFile">导入 txt</button>
+            <button class="ghost" id="btnSample">填入示例</button>
+            <button class="ghost" id="btnClear">清空</button>
+            <input type="file" id="file" accept=".txt,.csv,.text" hidden>
+          </div>
+          <p class="hint">
+            支持：空格、制表符、<code>,</code> <code>：</code> <code>-</code> <code>—</code> 分隔；
+            行首序号会自动去掉；<code>apple苹果</code> 这种直接连写的也能认；
+            三列（<code>apple⇥苹果⇥n.</code>）第三列会当作词性备注。
+          </p>
+        </div>
+      </div>
+
+      <!-- 右：输出 -->
+      <div>
+        <div class="card">
+          <h2>生成的 json</h2>
+          <pre id="json">// 在左侧粘贴词表，点「生成 json」</pre>
+          <div class="toolbar">
+            <button class="primary" id="btnCopy">复制 json</button>
+            <button id="btnDownload">下载文件</button>
+          </div>
+          <div class="stat" id="stat"></div>
+          <p class="hint">
+            把下载的 json 放进插件的词库目录（面板「打开词库文件夹」），或在面板点「本地 json…」直接选它；
+            想做成一个源让全校用，就把它放进 <code>wordbanks/</code>，再到「合并索引」生成 <code>index.json</code>。
+          </p>
+        </div>
+
+        <div class="card">
+          <h2>解析预览 <span id="previewCount"></span></h2>
+          <div class="preview-scroll">
+            <table>
+              <thead>
+                <tr><th>#</th><th>原文</th><th>释义</th><th>备注</th></tr>
+              </thead>
+              <tbody id="preview">
+                <tr><td colspan="4" class="empty">还没有内容</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ══════════ 标签页二：合并索引 ══════════ -->
+  <section id="tab-index" hidden>
+    <div class="grid">
+      <!-- 左：输入 -->
+      <div>
+        <div class="card">
+          <h2>索引信息</h2>
+          <label class="field">
+            <span>源名称</span>
+            <input type="text" id="indexName" value="ICC-CE 官方词库">
+          </label>
+          <label class="field" style="margin-bottom:0">
+            <span>源说明</span>
+            <input type="text" id="indexDesc" value="语文 / 英语听写词库，按教材单元整理。">
+          </label>
+        </div>
+
+        <div class="card">
+          <h2>词库文件 <span>拖进来，或选文件 / 选文件夹</span></h2>
+          <div class="drop" id="drop">
+            <b>把 wordbanks/ 目录拖到这里</b>
+            <small>只认 .json；docx、md 之类会被忽略</small>
+          </div>
+          <div class="toolbar">
+            <button id="btnPickFiles">选择文件</button>
+            <button id="btnPickDir">选择文件夹</button>
+            <button class="ghost" id="btnClearIndex">清空列表</button>
+            <input type="file" id="pickFiles" accept=".json,application/json" multiple hidden>
+            <input type="file" id="pickDir" webkitdirectory directory multiple hidden>
+          </div>
+          <p class="hint">
+            文件名就是词库 Id（小写字母、数字、<code>.</code> <code>_</code> <code>-</code>）；
+            <code>subject</code>、<code>name</code> 必填，<code>items</code> 不能为空。
+            规则与 <code>tools/build-wordbank-index.mjs --check</code> 完全一致。
+          </p>
+          <div class="filelist">
+            <table>
+              <thead>
+                <tr><th>文件</th><th>学科</th><th>条数</th><th>状态</th></tr>
+              </thead>
+              <tbody id="fileRows">
+                <tr><td colspan="4" class="empty">还没有文件</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <ul class="issues" id="issues" hidden></ul>
+        </div>
+      </div>
+
+      <!-- 右：输出 -->
+      <div>
+        <div class="card">
+          <h2>生成的 index.json</h2>
+          <pre id="indexJson">// 拖入词库 json 后自动生成</pre>
+          <div class="toolbar">
+            <button class="primary" id="btnCopyIndex">复制 index.json</button>
+            <button id="btnDownloadIndex">下载 index.json</button>
+          </div>
+          <div class="stat" id="indexStat"></div>
+          <p class="hint">
+            虚拟主机只能手动上传，所以要传的是三样东西：<code>index.html</code>、<code>index.json</code>、
+            <code>wordbanks/</code>（保留目录结构）。传完打开 <code>&lt;域名&gt;/index.json</code> 能看到 json 就成功了。
+            词库没变化时重复生成，<code>updated</code> 会沿用上一次的值。
+          </p>
+        </div>
+
+        <div class="card">
+          <h2>词库清单 <span id="indexCount"></span></h2>
+          <div class="preview-scroll">
+            <table>
+              <thead>
+                <tr><th>词库</th><th>学科</th><th>条数</th><th>文件</th></tr>
+              </thead>
+              <tbody id="bookRows">
+                <tr><td colspan="4" class="empty">还没有可用的词库</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+</div>
+</main>
+
+<div class="toast" id="toast"></div>
+
+<script>
+(function () {
+  "use strict";
+
+  var $ = function (id) { return document.getElementById(id); };
+
+  function toast(message) {
+    var el = $("toast");
+    el.textContent = message;
+    el.classList.add("show");
+    clearTimeout(toast._timer);
+    toast._timer = setTimeout(function () { el.classList.remove("show"); }, 1800);
+  }
+
+  function copyText(text, okMessage) {
+    if (navigator.clipboard && window.isSecureContext) {
+      navigator.clipboard.writeText(text).then(
+        function () { toast(okMessage); },
+        function () { fallbackCopy(text); }
+      );
+      return;
+    }
+    fallbackCopy(text);
+  }
+
+  function fallbackCopy(text) {
+    var area = document.createElement("textarea");
+    area.value = text;
+    area.style.position = "fixed";
+    area.style.left = "-9999px";
+    document.body.appendChild(area);
+    area.select();
+    try {
+      var ok = document.execCommand("copy");
+      toast(ok ? "已复制到剪贴板" : "复制失败，请手动选中复制");
+    } catch (e) {
+      toast("复制失败，请手动选中复制");
+    }
+    document.body.removeChild(area);
+  }
+
+  function saveText(text, filename) {
+    var blob = new Blob([text], { type: "application/json;charset=utf-8" });
+    var url = URL.createObjectURL(blob);
+    var link = document.createElement("a");
+    link.href = url;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
+    toast("已下载 " + filename);
+  }
+
+  // ════════════════════════════════════════════════════════
+  // 一、做词库（解析规则与插件 TextLineParser 一致）
+  // ════════════════════════════════════════════════════════
+  var LEADING_INDEX = /^\s*(?:[（(]\s*\d{1,3}\s*[）)]|\d{1,3}\s*[.、．)）])\s*/;
+  var SPACED_DASH = /\s+(?:-{1,2}|—{1,2}|–{1,2}|=|＝)\s+/;
+  var TIGHT_DASH = /[—–]{1,2}/;
+  var MULTI_SPACE = /[ \u00A0]{2,}/;
+  var HEADER_LIKE = /^(?:unit|lesson|module|part|chapter)\s*\d|词汇表|单词表|生字表|听写单|序号\s*$/i;
+
+  function isCjk(c) {
+    var code = c.charCodeAt(0);
+    return (code >= 0x4E00 && code <= 0x9FFF)
+        || (code >= 0x3400 && code <= 0x4DBF)
+        || (code >= 0xF900 && code <= 0xFAFF);
+  }
+  function isLatin(c) {
+    return (c >= "a" && c <= "z") || (c >= "A" && c <= "Z");
+  }
+  function hasLatin(s) {
+    for (var i = 0; i < s.length; i++) if (isLatin(s[i])) return true;
+    return false;
+  }
+  function isAllCjk(s) {
+    if (!s) return false;
+    var any = false;
+    for (var i = 0; i < s.length; i++) {
+      if (isLatin(s[i])) return false;
+      if (isCjk(s[i])) any = true;
+    }
+    return any;
+  }
+  function hasWordChar(s) {
+    for (var i = 0; i < s.length; i++) {
+      if (/[\p{L}\p{N}]/u.test(s[i])) return true;
+    }
+    return false;
+  }
+  function clean(s) {
+    if (!s) return "";
+    s = s.trim();
+    s = s.replace(/^["'“”‘’]+|["'“”‘’]+$/g, "");
+    if (/[。;；]$/.test(s)) s = s.slice(0, -1);
+    return s.trim();
+  }
+  function looksLikeHeader(line) {
+    if (HEADER_LIKE.test(line)) return true;
+    if (line.length <= 16) {
+      var wordCol = /单词|英文|拼音|生字/.test(line);
+      var meanCol = /释义|词义|中文|翻译|意思/.test(line);
+      if (wordCol && meanCol) return true;
+    }
+    return false;
+  }
+  function splitAt(line, sep) {
+    var i = line.indexOf(sep);
+    if (i <= 0 || i >= line.length - 1) return null;
+    return [line.slice(0, i), line.slice(i + 1)];
+  }
+  function build(left, right, hint) {
+    left = clean(left);
+    right = clean(right);
+    if (!left && !right) return null;
+    if (left && right && isAllCjk(left) && hasLatin(right)) {
+      var tmp = left; left = right; right = tmp;
+    }
+    return { text: left, translation: right, hint: clean(hint || "") };
+  }
+  function splitAtScriptBoundary(line) {
+    for (var i = 1; i < line.length; i++) {
+      var cur = line[i];
+      if (!isCjk(cur) && !isLatin(cur)) continue;
+      var j = i - 1;
+      while (j >= 0 && (line[j] === " " || line[j] === "\t")) j--;
+      if (j < 0) continue;
+      var prev = line[j];
+      if ((isLatin(prev) && isCjk(cur)) || (isCjk(prev) && isLatin(cur))) {
+        return [line.slice(0, j + 1), line.slice(i)];
+      }
+    }
+    return null;
+  }
+
+  /** 解析一行，返回 {text, translation, hint} 或 null */
+  function parseLine(raw) {
+    if (raw == null) return null;
+
+    var line = String(raw).replace(/\u3000/g, " ").trim();
+    if (!line) return null;
+
+    line = line.replace(LEADING_INDEX, "").trim();
+    if (!line || !hasWordChar(line) || looksLikeHeader(line)) return null;
+
+    // 三列：原文 ⇥ 释义 ⇥ 词性
+    var cells = line.split("\t").map(function (s) { return s.trim(); }).filter(function (s) { return s.length > 0; });
+    if (cells.length >= 3) return build(cells[0], cells[1], cells.slice(2).join(" "));
+    if (cells.length === 2) return build(cells[0], cells[1], "");
+
+    var m = SPACED_DASH.exec(line);
+    if (m) return build(line.slice(0, m.index), line.slice(m.index + m[0].length), "");
+
+    m = TIGHT_DASH.exec(line);
+    if (m) return build(line.slice(0, m.index), line.slice(m.index + m[0].length), "");
+
+    var pair = splitAt(line, "：") || splitAt(line, ":");
+    if (pair) return build(pair[0], pair[1], "");
+
+    pair = splitAt(line, ",") || splitAt(line, "，");
+    if (pair && !(isAllCjk(pair[0]) && isAllCjk(pair[1]))) return build(pair[0], pair[1], "");
+
+    m = MULTI_SPACE.exec(line);
+    if (m) return build(line.slice(0, m.index), line.slice(m.index + m[0].length), "");
+
+    var space = line.indexOf(" ");
+    if (space > 0 && space < line.length - 1) {
+      var left = line.slice(0, space);
+      var right = line.slice(space + 1);
+      if ((hasLatin(left) && isAllCjk(right)) || (isAllCjk(left) && hasLatin(right))) {
+        return build(left, right, "");
+      }
+    }
+
+    pair = splitAtScriptBoundary(line);
+    if (pair) return build(pair[0], pair[1], "");
+
+    var text = clean(line);
+    return text ? { text: text, translation: "", hint: "" } : null;
+  }
+
+  /** 整段文本 → 去重后的词条 */
+  function parseText(text) {
+    var items = [];
+    var seen = Object.create(null);
+    var duplicate = 0;
+    var skipped = 0;
+
+    String(text || "").split(/\r?\n/).forEach(function (line) {
+      if (!line.trim()) return;
+      var entry = parseLine(line);
+      if (!entry || !entry.text) { skipped++; return; }
+      var key = entry.text.toLowerCase();
+      if (seen[key]) { duplicate++; return; }
+      seen[key] = true;
+      items.push(entry);
+    });
+
+    return { items: items, duplicate: duplicate, skipped: skipped };
+  }
+
+  var el = {
+    bookName: $("bookName"), subject: $("subject"), language: $("language"),
+    description: $("description"), promptMode: $("promptMode"), displayMode: $("displayMode"),
+    repeatCount: $("repeatCount"), intervalSeconds: $("intervalSeconds"), rate: $("rate"),
+    randomOrder: $("randomOrder"), autoAdvance: $("autoAdvance"),
+    input: $("input"), json: $("json"), stat: $("stat"),
+    preview: $("preview"), previewCount: $("previewCount")
+  };
+
+  var lastJson = "";
+
+  function buildJson() {
+    var parsed = parseText(el.input.value);
+
+    var payload = {
+      schema: "iccce-dictation-book/1",
+      name: el.bookName.value.trim() || "未命名词库",
+      subject: el.subject.value,
+      language: el.language.value,
+      settings: {
+        promptMode: el.promptMode.value,
+        displayMode: el.displayMode.value,
+        repeatCount: Number(el.repeatCount.value),
+        intervalSeconds: Number(el.intervalSeconds.value),
+        rate: Number(el.rate.value),
+        randomOrder: el.randomOrder.checked,
+        autoAdvance: el.autoAdvance.checked
+      },
+      items: parsed.items.map(function (item) {
+        var out = { text: item.text };
+        if (item.translation) out.translation = item.translation;
+        if (item.hint) out.hint = item.hint;
+        return out;
+      })
+    };
+
+    var description = el.description.value.trim();
+    if (description) payload.description = description;
+
+    return { payload: payload, parsed: parsed };
+  }
+
+  function renderBook() {
+    var result = buildJson();
+    var payload = result.payload;
+    var parsed = result.parsed;
+
+    lastJson = JSON.stringify(payload, null, 2);
+    el.json.textContent = lastJson;
+
+    var stats = [];
+    stats.push("共 <b>" + payload.items.length + "</b> 条");
+    if (parsed.duplicate) stats.push('<span class="warn">重复 ' + parsed.duplicate + " 条已忽略</span>");
+    if (parsed.skipped) stats.push('<span class="danger">跳过 ' + parsed.skipped + " 行</span>");
+    if (!payload.items.length) stats.push('<span class="danger">词表是空的</span>');
+    el.stat.innerHTML = stats.join("<span>·</span>");
+
+    el.preview.innerHTML = "";
+    if (!payload.items.length) {
+      var tr = document.createElement("tr");
+      var td = document.createElement("td");
+      td.colSpan = 4;
+      td.className = "empty";
+      td.textContent = "还没有解析出词条";
+      tr.appendChild(td);
+      el.preview.appendChild(tr);
+      el.previewCount.textContent = "";
+      return;
+    }
+
+    var limit = Math.min(payload.items.length, 200);
+    for (var i = 0; i < limit; i++) {
+      var item = payload.items[i];
+      var row = document.createElement("tr");
+
+      var indexCell = document.createElement("td");
+      indexCell.className = "num";
+      indexCell.textContent = (i + 1);
+
+      var textCell = document.createElement("td");
+      textCell.textContent = item.text;
+
+      var translationCell = document.createElement("td");
+      translationCell.textContent = item.translation || "";
+
+      var hintCell = document.createElement("td");
+      hintCell.textContent = item.hint || "";
+
+      row.appendChild(indexCell);
+      row.appendChild(textCell);
+      row.appendChild(translationCell);
+      row.appendChild(hintCell);
+      el.preview.appendChild(row);
+    }
+
+    el.previewCount.textContent = payload.items.length > limit
+      ? "（前 " + limit + " 条，共 " + payload.items.length + " 条）"
+      : "（共 " + payload.items.length + " 条）";
+  }
+
+  // 学科切换时给一套合理默认值（用户改过就不再覆盖）
+  var touched = {};
+  ["promptMode", "displayMode", "language"].forEach(function (key) {
+    el[key].addEventListener("change", function () { touched[key] = true; });
+  });
+
+  el.subject.addEventListener("change", function () {
+    var chinese = el.subject.value === "chinese";
+    if (!touched.language) el.language.value = chinese ? "zh-CN" : "en-US";
+    if (!touched.promptMode) el.promptMode.value = "text";
+    if (!touched.displayMode) el.displayMode.value = chinese ? "hidden" : "text";
+  });
+
+  $("btnParse").addEventListener("click", function () {
+    renderBook();
+    toast("已生成");
+  });
+
+  $("btnCopy").addEventListener("click", function () { copyText(lastJson, "已复制到剪贴板"); });
+  $("btnDownload").addEventListener("click", function () {
+    var name = (el.bookName.value.trim() || "词库").replace(/[\\/:*?"<>|\s]/g, "_");
+    saveText(lastJson, name + ".json");
+  });
+
+  $("btnFile").addEventListener("click", function () { $("file").click(); });
+  $("file").addEventListener("change", function (event) {
+    var file = event.target.files && event.target.files[0];
+    if (!file) return;
+
+    var reader = new FileReader();
+    reader.onload = function () {
+      el.input.value = String(reader.result || "");
+      renderBook();
+      toast("已导入 " + file.name);
+    };
+    reader.readAsText(file, "utf-8");
+    event.target.value = "";
+  });
+
+  $("btnSample").addEventListener("click", function () {
+    el.input.value = [
+      "单词 释义",
+      "1. anyone 任何人",
+      "2. anywhere 任何地方",
+      "wonderful 精彩的；绝妙的",
+      "few\t不多；很少",
+      "most — 大多数；最多",
+      "something 某事；某物",
+      "nothing：没有什么",
+      "everyone 每人；人人",
+      "myself 我自己",
+      "yourself 你自己"
+    ].join("\n");
+    renderBook();
+  });
+
+  $("btnClear").addEventListener("click", function () {
+    el.input.value = "";
+    renderBook();
+  });
+
+  var bookTimer = null;
+  el.input.addEventListener("input", function () {
+    clearTimeout(bookTimer);
+    bookTimer = setTimeout(renderBook, 250);
+  });
+
+  ["bookName", "description"].forEach(function (key) {
+    el[key].addEventListener("input", function () {
+      clearTimeout(bookTimer);
+      bookTimer = setTimeout(renderBook, 250);
+    });
+  });
+
+  ["promptMode", "displayMode", "repeatCount", "intervalSeconds", "rate", "language", "subject"].forEach(function (key) {
+    el[key].addEventListener("change", renderBook);
+  });
+  ["randomOrder", "autoAdvance"].forEach(function (key) {
+    el[key].addEventListener("change", renderBook);
+  });
+
+  // ════════════════════════════════════════════════════════
+  // 二、合并索引（规则与 tools/build-wordbank-index.mjs 一致）
+  // ════════════════════════════════════════════════════════
+  var PROMPT_MODES = ["text", "translation", "both", "spell"];
+  var DISPLAY_MODES = ["text", "text-translation", "translation", "hidden"];
+  var SUBJECT_ALIASES = {
+    english: "english", en: "english", "英语": "english",
+    chinese: "chinese", zh: "chinese", cn: "chinese", "语文": "chinese", "中文": "chinese"
+  };
+  var DEFAULT_LANGUAGE = { english: "en-US", chinese: "zh-CN" };
+  var SUBJECT_RANK = { english: 0, chinese: 1 };
+
+  var picked = [];          // { path, book, errors, warnings }
+  var lastIndexJson = "";
+  var lastUpdated = "";     // 上一次的 updated，词库没变就沿用
+  var lastSignature = null;
+
+  function normalizeSubject(value) {
+    if (typeof value !== "string") return "";
+    return SUBJECT_ALIASES[value.trim().toLowerCase()] || "";
+  }
+
+  function isPlainObject(value) {
+    return value != null && typeof value === "object" && !Array.isArray(value);
+  }
+
+  function baseName(path) {
+    var parts = String(path).split("/");
+    return parts[parts.length - 1];
+  }
+
+  /** 把任意路径收敛成 wordbanks/ 下的相对路径 */
+  function normalizePath(raw) {
+    var path = String(raw || "").replace(/\\/g, "/").replace(/^\.\//, "");
+    var i = path.indexOf("wordbanks/");
+    if (i >= 0) return path.slice(i);
+    return "wordbanks/" + baseName(path);
+  }
+
+  function checkRange(push, errors, value, label, min, max) {
+    if (value == null) return;
+    var number = Number(value);
+    if (!Number.isInteger(number) || number < min || number > max) {
+      push(errors, label + " 必须是 " + min + "~" + max + " 的整数");
+    }
+  }
+
+  /** 校验一个词库文件，返回 { book, errors, warnings } */
+  function validateBook(path, text, bytes) {
+    var errors = [];
+    var warnings = [];
+    var rel = normalizePath(path);
+    var stem = baseName(rel).replace(/\.json$/i, "");
+
+    var push = function (list, message) { list.push(rel + "：" + message); };
+
+    if (!/^[a-z0-9][a-z0-9._-]*$/.test(stem)) {
+      push(errors, "文件名「" + stem + "」不规范，请用小写字母、数字、点、下划线或短横线，例如 en-8a-unit1.json");
+    }
+    if (bytes > 512 * 1024) {
+      push(errors, "文件超过 512 KB，请拆成多个词库");
+    }
+
+    var data;
+    try {
+      data = JSON.parse(String(text).replace(/^\uFEFF/, ""));
+    } catch (error) {
+      push(errors, "JSON 解析失败：" + error.message);
+      return { book: null, errors: errors, warnings: warnings };
+    }
+
+    if (!isPlainObject(data)) {
+      push(errors, "根节点必须是对象（不是数组）");
+      return { book: null, errors: errors, warnings: warnings };
+    }
+
+    if (!data.schema) warnings.push(rel + "：建议写 \"schema\": \"iccce-dictation-book/1\"");
+
+    var id = typeof data.id === "string" ? data.id.trim() : "";
+    if (id && id !== stem) push(errors, "id（" + id + "）必须和文件名（" + stem + "）一致，或直接删掉 id 字段");
+
+    var name = typeof data.name === "string" ? data.name.trim() : "";
+    if (!name) push(errors, "缺少 name（词库名称）");
+    else if (name.length > 60) push(errors, "name 超过 60 个字");
+
+    var subject = normalizeSubject(data.subject);
+    if (!data.subject) push(errors, "缺少 subject，请写 english 或 chinese");
+    else if (!subject) push(errors, "subject「" + data.subject + "」不认识，只能是 english 或 chinese");
+
+    var language = typeof data.language === "string" ? data.language.trim() : "";
+    if (language && !/^[a-z]{2}(-[A-Z]{2})?$/.test(language)) {
+      push(warnings, "language「" + language + "」看起来不像 en-US / zh-CN 这种写法");
+    }
+    if (!language) language = DEFAULT_LANGUAGE[subject] || "";
+
+    var version = typeof data.version === "string" ? data.version.trim() : "";
+    if (version && !/^\d+(\.\d+){0,3}$/.test(version)) {
+      push(warnings, "version「" + version + "」建议用 1.0.0 这样的数字版本号");
+    }
+
+    var description = typeof data.description === "string" ? data.description.trim() : "";
+    if (description.length > 120) push(warnings, "description 超过 120 个字，面板里会显示不下");
+
+    var items = data.items;
+    if (!Array.isArray(items) || items.length === 0) {
+      push(errors, "items 必须是非空数组");
+    } else {
+      if (items.length > 1000) push(errors, "items 超过 1000 条，请拆成多个词库");
+
+      var seen = Object.create(null);
+      var bad = 0;
+
+      items.forEach(function (item, index) {
+        var where = "第 " + (index + 1) + " 条";
+        if (!isPlainObject(item)) { bad++; push(errors, where + "不是对象"); return; }
+
+        var itemText = typeof item.text === "string" ? item.text.trim() : "";
+        if (!itemText) { bad++; push(errors, where + "缺少 text"); return; }
+
+        Object.keys(item).forEach(function (key) {
+          if (["text", "translation", "hint", "prompt", "note", "备注"].indexOf(key) < 0) {
+            push(warnings, where + "有多余字段「" + key + "」，插件会忽略");
+          }
+        });
+        if (item.translation != null && typeof item.translation !== "string") {
+          push(errors, where + "的 translation 必须是字符串");
+        }
+
+        var dedupeKey = itemText.toLowerCase();
+        if (seen[dedupeKey]) push(warnings, where + "「" + itemText + "」与第 " + seen[dedupeKey] + " 条重复");
+        else seen[dedupeKey] = index + 1;
+      });
+
+      if (bad > 0) push(errors, "共有 " + bad + " 条词条不合格");
+    }
+
+    var settings = data.settings;
+    if (settings != null) {
+      if (!isPlainObject(settings)) {
+        push(errors, "settings 必须是对象");
+      } else {
+        if (settings.promptMode != null && PROMPT_MODES.indexOf(String(settings.promptMode).trim()) < 0) {
+          push(errors, "settings.promptMode 只能是 " + PROMPT_MODES.join(" / "));
+        }
+        if (settings.displayMode != null && DISPLAY_MODES.indexOf(String(settings.displayMode).trim()) < 0) {
+          push(errors, "settings.displayMode 只能是 " + DISPLAY_MODES.join(" / "));
+        }
+        checkRange(push, errors, settings.repeatCount, "settings.repeatCount", 1, 3);
+        checkRange(push, errors, settings.intervalSeconds, "settings.intervalSeconds", 1, 60);
+        checkRange(push, errors, settings.rate, "settings.rate", -10, 10);
+        ["randomOrder", "autoAdvance"].forEach(function (key) {
+          if (settings[key] != null && typeof settings[key] !== "boolean") {
+            push(errors, "settings." + key + " 必须是 true / false");
+          }
+        });
+      }
+    }
+
+    if (errors.length > 0) return { book: null, errors: errors, warnings: warnings };
+
+    // 空字段不写进索引，和脚本保持一致
+    var book = { id: stem, name: name, subject: subject, language: language };
+    if (version) book.version = version;
+    if (description) book.description = description;
+    book.count = items.length;
+    book.url = rel;
+
+    return { book: book, errors: errors, warnings: warnings };
+  }
+
+  /** 汇总出索引对象 */
+  function buildIndex() {
+    var books = [];
+    var byId = Object.create(null);
+    var issues = [];
+
+    picked.forEach(function (entry) {
+      if (!entry.book) return;
+      if (byId[entry.book.id]) {
+        issues.push(entry.path + "：Id「" + entry.book.id + "」与 " + byId[entry.book.id] + " 重复");
+        return;
+      }
+      byId[entry.book.id] = entry.book.url;
+      books.push(entry.book);
+    });
+
+    books.sort(function (a, b) {
+      var rankA = SUBJECT_RANK[a.subject] == null ? 9 : SUBJECT_RANK[a.subject];
+      var rankB = SUBJECT_RANK[b.subject] == null ? 9 : SUBJECT_RANK[b.subject];
+      if (rankA !== rankB) return rankA - rankB;
+      return String(a.name).localeCompare(String(b.name), "zh-CN", { numeric: true });
+    });
+
+    var index = {
+      schema: "iccce-dictation-source/1",
+      name: $("indexName").value.trim() || "未命名源",
+      description: $("indexDesc").value.trim()
+    };
+    if (!index.description) delete index.description;
+
+    var signature = JSON.stringify(books);
+    if (signature === lastSignature && lastUpdated) {
+      index.updated = lastUpdated;
+    } else {
+      index.updated = new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
+      lastUpdated = index.updated;
+      lastSignature = signature;
+    }
+
+    index.books = books;
+    return { index: index, issues: issues };
+  }
+
+  function renderIndex() {
+    var result = buildIndex();
+    var index = result.index;
+
+    lastIndexJson = JSON.stringify(index, null, 2);
+    $("indexJson").textContent = lastIndexJson;
+
+    // 文件表
+    var rows = $("fileRows");
+    rows.innerHTML = "";
+    if (!picked.length) {
+      var tr = document.createElement("tr");
+      var td = document.createElement("td");
+      td.colSpan = 4;
+      td.className = "empty";
+      td.textContent = "还没有文件";
+      tr.appendChild(td);
+      rows.appendChild(tr);
+    } else {
+      picked.forEach(function (entry) {
+        var row = document.createElement("tr");
+
+        var pathCell = document.createElement("td");
+        var code = document.createElement("span");
+        code.className = "path";
+        code.textContent = entry.book ? entry.book.id : baseName(entry.path);
+        pathCell.appendChild(code);
+        if (!entry.book) {
+          var sub = document.createElement("small");
+          sub.textContent = "  " + entry.path;
+          pathCell.appendChild(sub);
+        }
+
+        var subjectCell = document.createElement("td");
+        subjectCell.textContent = entry.book ? (entry.book.subject === "english" ? "英语" : "语文") : "—";
+
+        var countCell = document.createElement("td");
+        countCell.textContent = entry.book ? entry.book.count : "—";
+
+        var statusCell = document.createElement("td");
+        var badge = document.createElement("span");
+        if (!entry.book) {
+          badge.className = "badge bad";
+          badge.textContent = "错误 " + entry.errors.length;
+          statusCell.title = entry.errors.join("\n");
+        } else if (entry.warnings.length) {
+          badge.className = "badge warn";
+          badge.textContent = "通过 · " + entry.warnings.length + " 提醒";
+          statusCell.title = entry.warnings.join("\n");
+        } else {
+          badge.className = "badge ok";
+          badge.textContent = "通过";
+        }
+        statusCell.appendChild(badge);
+
+        row.appendChild(pathCell);
+        row.appendChild(subjectCell);
+        row.appendChild(countCell);
+        row.appendChild(statusCell);
+        rows.appendChild(row);
+      });
+    }
+
+    // 错误 / 提醒
+    var issuesBox = $("issues");
+    var messages = [];
+    picked.forEach(function (entry) {
+      entry.errors.forEach(function (m) { messages.push({ text: m, bad: true }); });
+    });
+    result.issues.forEach(function (m) { messages.push({ text: m, bad: true }); });
+    picked.forEach(function (entry) {
+      entry.warnings.forEach(function (m) { messages.push({ text: m, bad: false }); });
+    });
+
+    issuesBox.innerHTML = "";
+    if (!messages.length) {
+      issuesBox.hidden = true;
+    } else {
+      issuesBox.hidden = false;
+      var onlyWarn = messages.every(function (m) { return !m.bad; });
+      issuesBox.className = "issues" + (onlyWarn ? " warn" : "");
+      messages.forEach(function (m) {
+        var li = document.createElement("li");
+        li.textContent = m.text;
+        issuesBox.appendChild(li);
+      });
+    }
+
+    // 统计
+    var english = index.books.filter(function (b) { return b.subject === "english"; }).length;
+    var bad = picked.filter(function (e) { return !e.book; }).length;
+    var stats = [];
+    stats.push("共 <b>" + index.books.length + "</b> 个词库");
+    if (index.books.length) stats.push("英语 " + english + " / 语文 " + (index.books.length - english));
+    if (bad) stats.push('<span class="danger">' + bad + " 个文件有问题</span>");
+    if (!index.books.length) stats.push('<span class="danger">没有可用的词库</span>');
+    $("indexStat").innerHTML = stats.join("<span>·</span>");
+
+    // 清单
+    var bookRows = $("bookRows");
+    bookRows.innerHTML = "";
+    if (!index.books.length) {
+      var empty = document.createElement("tr");
+      var emptyCell = document.createElement("td");
+      emptyCell.colSpan = 4;
+      emptyCell.className = "empty";
+      emptyCell.textContent = "还没有可用的词库";
+      empty.appendChild(emptyCell);
+      bookRows.appendChild(empty);
+      $("indexCount").textContent = "";
+      return;
+    }
+
+    index.books.forEach(function (book) {
+      var row = document.createElement("tr");
+      var nameCell = document.createElement("td");
+      nameCell.textContent = book.name;
+      var subjectCell = document.createElement("td");
+      subjectCell.textContent = book.subject === "english" ? "英语" : "语文";
+      var countCell = document.createElement("td");
+      countCell.textContent = book.count;
+      var urlCell = document.createElement("td");
+      urlCell.className = "path";
+      urlCell.textContent = book.url;
+      row.appendChild(nameCell);
+      row.appendChild(subjectCell);
+      row.appendChild(countCell);
+      row.appendChild(urlCell);
+      bookRows.appendChild(row);
+    });
+
+    $("indexCount").textContent = "（共 " + index.books.length + " 个）";
+  }
+
+  /** 读入一批 File，按内容校验后进列表 */
+  function addFiles(entries) {
+    var queue = entries.slice();
+    var ignored = 0;
+
+    function next() {
+      if (!queue.length) {
+        if (ignored) toast("已忽略 " + ignored + " 个非 json 文件");
+        renderIndex();
+        return;
+      }
+
+      var item = queue.shift();
+      var file = item.file;
+      var path = normalizePath(item.path || file.name);
+
+      if (!/\.json$/i.test(file.name)) { ignored++; next(); return; }
+
+      var reader = new FileReader();
+      reader.onload = function () {
+        var result = validateBook(path, reader.result, file.size);
+        // 同一路径重复拖入时覆盖
+        picked = picked.filter(function (entry) { return entry.path !== path; });
+        picked.push({
+          path: path,
+          book: result.book,
+          errors: result.errors,
+          warnings: result.warnings
+        });
+        picked.sort(function (a, b) { return a.path.localeCompare(b.path); });
+        next();
+      };
+      reader.onerror = function () {
+        picked.push({ path: path, book: null, errors: [path + "：读取失败"], warnings: [] });
+        next();
+      };
+      reader.readAsText(file, "utf-8");
+    }
+
+    next();
+  }
+
+  /** 递归读目录，收集 {file, path} */
+  function walkEntry(entry, prefix, out, done) {
+    if (entry.isFile) {
+      entry.file(function (file) {
+        out.push({ file: file, path: prefix + entry.name });
+        done();
+      }, function () { done(); });
+      return;
+    }
+
+    if (!entry.isDirectory) { done(); return; }
+
+    var reader = entry.createReader();
+    var readBatch = function () {
+      reader.readEntries(function (batch) {
+        if (!batch.length) { done(); return; }
+        var pending = batch.length;
+        batch.forEach(function (child) {
+          walkEntry(child, prefix + entry.name + "/", out, function () {
+            if (--pending === 0) readBatch();
+          });
+        });
+      }, function () { done(); });
+    };
+    readBatch();
+  }
+
+  var drop = $("drop");
+  ["dragenter", "dragover"].forEach(function (type) {
+    drop.addEventListener(type, function (event) {
+      event.preventDefault();
+      drop.classList.add("over");
+    });
+  });
+  ["dragleave", "dragend"].forEach(function (type) {
+    drop.addEventListener(type, function () { drop.classList.remove("over"); });
+  });
+  drop.addEventListener("drop", function (event) {
+    event.preventDefault();
+    drop.classList.remove("over");
+
+    var dataTransfer = event.dataTransfer;
+    if (!dataTransfer) return;
+
+    // 支持整个文件夹：优先用 entry 递归
+    if (dataTransfer.items && dataTransfer.items.length && dataTransfer.items[0].webkitGetAsEntry) {
+      var roots = [];
+      for (var i = 0; i < dataTransfer.items.length; i++) {
+        var entry = dataTransfer.items[i].webkitGetAsEntry();
+        if (entry) roots.push(entry);
+      }
+      if (!roots.length) return;
+
+      var collected = [];
+      var pending = roots.length;
+      roots.forEach(function (root) {
+        walkEntry(root, "", collected, function () {
+          if (--pending === 0) addFiles(collected);
+        });
+      });
+      return;
+    }
+
+    var files = [];
+    for (var j = 0; j < dataTransfer.files.length; j++) {
+      files.push({ file: dataTransfer.files[j], path: dataTransfer.files[j].name });
+    }
+    addFiles(files);
+  });
+
+  $("btnPickFiles").addEventListener("click", function () { $("pickFiles").click(); });
+  $("pickFiles").addEventListener("change", function (event) {
+    var files = [];
+    for (var i = 0; i < event.target.files.length; i++) {
+      files.push({ file: event.target.files[i], path: event.target.files[i].name });
+    }
+    addFiles(files);
+    event.target.value = "";
+  });
+
+  $("btnPickDir").addEventListener("click", function () { $("pickDir").click(); });
+  $("pickDir").addEventListener("change", function (event) {
+    var files = [];
+    for (var i = 0; i < event.target.files.length; i++) {
+      var file = event.target.files[i];
+      files.push({ file: file, path: file.webkitRelativePath || file.name });
+    }
+    addFiles(files);
+    event.target.value = "";
+  });
+
+  $("btnClearIndex").addEventListener("click", function () {
+    picked = [];
+    lastUpdated = "";
+    lastSignature = null;
+    renderIndex();
+    toast("列表已清空");
+  });
+
+  $("btnCopyIndex").addEventListener("click", function () {
+    copyText(lastIndexJson, "已复制 index.json");
+  });
+  $("btnDownloadIndex").addEventListener("click", function () {
+    saveText(lastIndexJson, "index.json");
+  });
+
+  $("indexName").addEventListener("input", function () {
+    clearTimeout(renderIndex._timer);
+    renderIndex._timer = setTimeout(renderIndex, 250);
+  });
+  $("indexDesc").addEventListener("input", function () {
+    clearTimeout(renderIndex._timer);
+    renderIndex._timer = setTimeout(renderIndex, 250);
+  });
+
+  // ════════════════════════════════════════════════════════
+  // 三、标签页切换（#index 可直接打开合并索引）
+  // ════════════════════════════════════════════════════════
+  var tabs = document.querySelectorAll(".tab");
+
+  function activateTab(name) {
+    Array.prototype.forEach.call(tabs, function (tab) {
+      if (tab.dataset.tab === name) tab.classList.add("active");
+      else tab.classList.remove("active");
+    });
+    $("tab-book").hidden = name !== "book";
+    $("tab-index").hidden = name !== "index";
+    if (name === "index") renderIndex();
+
+    if (window.history && window.history.replaceState) {
+      try { window.history.replaceState(null, "", name === "index" ? "#index" : "#"); } catch (e) { /* file:// 下忽略 */ }
+    }
+  }
+
+  Array.prototype.forEach.call(tabs, function (tab) {
+    tab.addEventListener("click", function () { activateTab(tab.dataset.tab); });
+  });
+
+  // 供自动化测试 / 二次开发用：暴露纯函数，不影响页面
+  window.DictationGenerator = {
+    parseText: parseText,
+    validateBook: validateBook,
+    buildIndex: buildIndex,
+    addFiles: addFiles
+  };
+
+  // 初次渲染
+  $("btnSample").click();
+  renderIndex();
+
+  if (String(location.hash).replace("#", "") === "index") activateTab("index");
+})();
+</script>
+</body>
+</html>

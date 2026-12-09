@@ -54,7 +54,8 @@ namespace HostUiSmoke
 
             // 宿主里工具栏背景偏浅灰，这里用同色背景看真实对比度
             Render(button, 120, 120, Path.Combine(outDir, "toolbar-button.png"), "#F3F3F3");
-            Render(popup, 520, 560, Path.Combine(outDir, "popup-shell.png"), "#EDEDED");
+            // 面板加了「源 / 词库」两行后更高了，画布给足高度看完整内容
+            Render(popup, 520, 640, Path.Combine(outDir, "popup-shell.png"), "#EDEDED");
 
             Console.WriteLine("图片输出目录：" + outDir);
 

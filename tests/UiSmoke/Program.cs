@@ -4,10 +4,12 @@ using System.Diagnostics;
 using System.IO;
 using System.Reflection;
 using System.Threading;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using System.Windows.Threading;
 using IccCeDictation.Models;
 using IccCeDictation.Services;
 using IccCeDictation.Views;
@@ -22,6 +24,9 @@ namespace UiSmoke
     /// </summary>
     internal static class Program
     {
+        private static int _pass;
+        private static int _fail;
+
         [STAThread]
         private static int Main(string[] args)
         {
@@ -45,21 +50,46 @@ namespace UiSmoke
 
             var settings = WordBookStore.LoadSettings();
 
+            // 打开面板不能自己出声（旧版在这里会自动试读一个词）
+            CheckNoAutoPlay(settings);
+
             // 1) 初始态
-            RenderPanel(settings, speech, Path.Combine(outDir, "panel-1-initial.png"), null);
+            RenderPanel(settings, speech, Path.Combine(outDir, "panel-1-initial.png"), null, null);
 
-            // 2) 英语 + 显示文字 + 当前词
+            // 2) 英语 + 文字+释义 + 当前词
             settings.ActiveSubject = "english";
-            settings.ShowText = true;
-            RenderPanel(settings, speech, Path.Combine(outDir, "panel-2-english-text.png"), 4);
+            settings.DisplayMode = DisplayModes.TextTranslation;
+            RenderPanel(settings, speech, Path.Combine(outDir, "panel-2-english-text.png"), 4, null, DisplayModes.TextTranslation);
 
-            // 3) 语文 + 隐藏文字
+            // 3) 语文 + 不显示文字
             settings.ActiveSubject = "chinese";
-            settings.ShowText = false;
-            RenderPanel(settings, speech, Path.Combine(outDir, "panel-3-chinese-hidden.png"), 2);
+            settings.DisplayMode = DisplayModes.Hidden;
+            RenderPanel(settings, speech, Path.Combine(outDir, "panel-3-chinese-hidden.png"), 2, null, DisplayModes.Hidden);
+
+            // 4) 源模式：本地目录源 + 词库内嵌设置
+            var sourceRoot = BuildLocalSource(root);
+            settings.ActiveSubject = "english";
+            settings.DisplayMode = DisplayModes.Text;
+            settings.Sources.Add(new WordBookSource
+            {
+                Id = "smoke-local",
+                Name = "学校共享词库",
+                Url = sourceRoot,
+                Enabled = true
+            });
+            settings.English.SourceId = "smoke-local";
+            settings.English.BookId = "en-8a-u1";
+            RenderPanel(settings, speech, Path.Combine(outDir, "panel-4-source.png"), 1, sourceRoot);
+
+            // 5) 真实异步流程：走面板自己的 LoadSourceAsync（含 Dispatcher 泵）
+            TestSourceFlow(settings, speech, Path.Combine(outDir, "panel-5-source-flow.png"));
+
+            // 6) 源管理窗口
+            RenderSourceManager(settings, Path.Combine(outDir, "source-manager.png"));
 
             Console.WriteLine();
             Console.WriteLine("图片输出目录：" + outDir);
+            Console.WriteLine("通过 " + _pass + " 项，失败 " + _fail + " 项");
 
             try { Directory.Delete(root, true); } catch (Exception) { }
             return 0;
@@ -71,7 +101,7 @@ namespace UiSmoke
             var type = Type.GetTypeFromProgID("SAPI.SpVoice");
             dynamic voice = Activator.CreateInstance(type);
 
-            foreach (var text in new[] { "苹果", "apple", "This is a dictation test" })
+            foreach (var text in new[] { "听写测试", "This is a dictation test" })
             {
                 Console.WriteLine("--- \"" + text + "\" ---");
                 voice.Speak(text, 3);
@@ -120,7 +150,7 @@ namespace UiSmoke
                 Console.WriteLine("    [" + (voice.Language.Length == 0 ? "?" : voice.Language) + "] " + voice.Description);
             }
 
-            foreach (var text in new[] { "苹果", "apple" })
+            foreach (var text in new[] { "听写测试", "dictation test" })
             {
                 var sw = Stopwatch.StartNew();
                 try
@@ -138,12 +168,313 @@ namespace UiSmoke
             }
         }
 
-        private static void RenderPanel(DictationSettings settings, SpeechService speech, string path, int? moveTo)
+        /// <summary>造一个本地目录源，用来验证源模式的面板显示。</summary>
+        private static string BuildLocalSource(string root)
+        {
+            var sourceRoot = Path.Combine(root, "shared-source");
+            var books = Path.Combine(sourceRoot, "books");
+            Directory.CreateDirectory(books);
+
+            File.WriteAllText(Path.Combine(books, "unit1.json"), @"{
+  ""name"": ""八年级上册 Unit 1"",
+  ""subject"": ""english"",
+  ""language"": ""en-US"",
+  ""settings"": { ""promptMode"": ""spell"", ""displayMode"": ""text-translation"", ""repeatCount"": 2 },
+  ""items"": [
+    { ""text"": ""anyone"", ""translation"": ""任何人"" },
+    { ""text"": ""wonderful"", ""translation"": ""精彩的"" },
+    { ""text"": ""umbrella"", ""translation"": ""雨伞"" }
+  ]
+}", new System.Text.UTF8Encoding(false));
+
+            File.WriteAllText(Path.Combine(sourceRoot, "index.json"), @"{
+  ""name"": ""学校共享词库"",
+  ""settings"": { ""rate"": 3, ""intervalSeconds"": 2 },
+  ""books"": [
+    { ""id"": ""en-8a-u1"", ""name"": ""八年级上册 Unit 1"", ""subject"": ""english"", ""count"": 3, ""url"": ""books/unit1.json"" },
+    { ""id"": ""zh-7a-1"", ""name"": ""七年级上册 第一单元"", ""subject"": ""chinese"", ""count"": 20, ""url"": ""books/unit1.json"" }
+  ]
+}", new System.Text.UTF8Encoding(false));
+
+            return sourceRoot;
+        }
+
+        /// <summary>
+        /// 真实跑一遍面板的异步载入：LoadSourceAsync → 拉索引 → 填词库下拉 → 载入词库。
+        /// 用 DispatcherFrame 泵消息，验证 async/await 与 UI 更新在无宿主环境下也能正常完成。
+        /// </summary>
+        private static void TestSourceFlow(DictationSettings settings, SpeechService speech, string shotPath)
+        {
+            settings.English.SourceId = "smoke-local";
+            settings.English.BookId = "en-8a-u1";
+            settings.ActiveSubject = "english";
+
+            // 只在这一次异步流程里装 Dispatcher 同步上下文：
+            // 装了之后 await 的续体会回到这条 STA 线程，PushFrame 才能把 UI 更新跑完。
+            var previous = SynchronizationContext.Current;
+            SynchronizationContext.SetSynchronizationContext(
+                new DispatcherSynchronizationContext(Dispatcher.CurrentDispatcher));
+
+            var panel = new DictationPanel(settings, speech);
+            Invoke(panel, "RefreshVoices");
+
+            var source = WordBookStore.FindSource(settings, "smoke-local");
+            if (source == null)
+            {
+                Console.WriteLine("  [warn] 异步流程：找不到测试源");
+                return;
+            }
+
+            Task task = InvokeTask(panel, "LoadSourceAsync", source, false, true);
+            Pump(task);
+
+            SynchronizationContext.SetSynchronizationContext(previous);
+
+            var items = (List<WordEntry>)GetField(panel, "_items");
+            var combo = (ComboBox)GetField(panel, "_cmbBook");
+            var status = (TextBlock)GetField(panel, "_status");
+            var info = (TextBlock)GetField(panel, "_sourceInfo");
+
+            Console.WriteLine("  [流程] 词条 " + (items == null ? -1 : items.Count)
+                + "，词库下拉 " + (combo == null ? -1 : combo.Items.Count)
+                + "，信息栏「" + (info == null ? "" : info.Text) + "」");
+            Console.WriteLine("  [流程] 状态：" + (status == null ? "" : status.Text));
+
+            // 源预设（rate 3 / 间隔 2）+ 词库设置（拼读、文字+释义、2 遍）应该都套上
+            Check("源预设语速生效", 3, settings.Rate);
+            Check("源预设间隔生效", 2, settings.IntervalSeconds);
+            Check("词库设置覆盖报读", "spell", settings.PromptMode);
+            Check("词库设置覆盖显示", "text-translation", settings.DisplayMode);
+            Check("词库设置遍数", 2, settings.RepeatCount);
+
+            var engine = (DictationEngine)GetField(panel, "_engine");
+            if (engine != null)
+            {
+                engine.MoveNext();
+                Invoke(panel, "RenderCard", engine.Current);
+            }
+
+            var host = new Border { Background = Brushes.White, Child = panel, Width = 496 };
+            host.Measure(new Size(496, double.PositiveInfinity));
+            host.Arrange(new Rect(0, 0, 496, host.DesiredSize.Height));
+            host.UpdateLayout();
+
+            var bitmap = new RenderTargetBitmap((int)Math.Ceiling(host.ActualWidth),
+                (int)Math.Ceiling(host.ActualHeight), 96, 96, PixelFormats.Pbgra32);
+            bitmap.Render(host);
+
+            var encoder = new PngBitmapEncoder();
+            encoder.Frames.Add(BitmapFrame.Create(bitmap));
+            using (var stream = File.Create(shotPath))
+                encoder.Save(stream);
+
+            Console.WriteLine("  已输出 " + Path.GetFileName(shotPath));
+        }
+
+        /// <summary>
+        /// 验证「打开面板不会自己开始朗读」。
+        /// 语音只有两个入口：PlayCurrent（点开始/重读/上下一个）和 TryListen（点试听），
+        /// 都是按钮回调。把面板放进真窗口触发 Loaded，泵 2.5 秒后检查播放状态与卡片：
+        /// 状态没变就说明构造 + 载入词库这条链路上没有任何自动发声。
+        /// </summary>
+        private static void CheckNoAutoPlay(DictationSettings settings)
+        {
+            Console.WriteLine("-- 打开面板是否会自动朗读 --");
+
+            var previous = SynchronizationContext.Current;
+            SynchronizationContext.SetSynchronizationContext(
+                new DispatcherSynchronizationContext(Dispatcher.CurrentDispatcher));
+
+            var speech = new SpeechService();
+            var panel = new DictationPanel(settings, speech);
+            var window = new Window
+            {
+                Width = 560,
+                Height = 760,
+                WindowStyle = WindowStyle.None,
+                ShowInTaskbar = false,
+                Left = -2400,
+                Top = -2400,
+                Content = panel
+            };
+
+            try
+            {
+                window.Show();
+                Pump(TimeSpan.FromMilliseconds(2500));
+
+                var playing = (bool)GetField(panel, "_playing");
+                var status = ((TextBlock)GetField(panel, "_status")).Text ?? "";
+                var card = ((TextBlock)GetField(panel, "_cardMain")).Text ?? "";
+
+                Check("打开面板不自动播放", false, playing);
+                Check("状态栏没有「正在朗读」", false, status.Contains("正在朗读"));
+                Check("卡片停在准备状态", true, card == "准备就绪" || card == "词库为空");
+                Check("面板载入后语音可用", true, speech.IsReady);
+
+                var combo = (ComboBox)GetField(panel, "_cmbSource");
+                var names = new List<string>();
+                foreach (var item in combo.Items)
+                {
+                    var source = item as WordBookSource;
+                    if (source != null) names.Add(source.Name);
+                }
+                Check("源下拉含官方快速访问", true, names.Contains("官方源 · 快速访问"));
+                Check("源下拉含官方慢速访问", true, names.Contains("官方源 · 慢速访问"));
+            }
+            finally
+            {
+                window.Close();
+                speech.Dispose();
+                SynchronizationContext.SetSynchronizationContext(previous);
+            }
+        }
+
+        private static void Check(string name, object expected, object actual)
+        {
+            bool ok = Equals(expected, actual);
+            Console.WriteLine((ok ? "  [ok] " : "  [FAIL] ") + name + " = " + actual
+                + (ok ? "" : "（期望 " + expected + "）"));
+            if (ok) _pass++; else _fail++;
+        }
+
+        /// <summary>泵 Dispatcher 指定时长，让 Loaded / await 续体跑完。</summary>
+        private static void Pump(TimeSpan duration)
+        {
+            var frame = new DispatcherFrame();
+            var timer = new DispatcherTimer { Interval = duration };
+            timer.Tick += delegate
+            {
+                timer.Stop();
+                frame.Continue = false;
+            };
+            timer.Start();
+            Dispatcher.PushFrame(frame);
+        }
+
+        /// <summary>在当前线程泵 Dispatcher，直到 Task 完成。</summary>
+        private static void Pump(Task task)
+        {
+            if (task == null) return;
+
+            var frame = new DispatcherFrame();
+            task.ContinueWith(delegate
+            {
+                frame.Continue = false;
+            }, TaskScheduler.FromCurrentSynchronizationContext());
+
+            Dispatcher.PushFrame(frame);
+
+            if (task.IsFaulted && task.Exception != null)
+                Console.WriteLine("  [warn] 异步任务异常：" + task.Exception.GetBaseException().Message);
+        }
+
+        private static Task InvokeTask(object target, string method, params object[] arguments)
+        {
+            var info = target.GetType().GetMethod(method, BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
+            if (info == null)
+            {
+                Console.WriteLine("  [warn] 找不到方法 " + method);
+                return null;
+            }
+
+            try
+            {
+                return info.Invoke(target, arguments) as Task;
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine("  [warn] 调用 " + method + " 失败：" + (ex.InnerException ?? ex).Message);
+                return null;
+            }
+        }
+
+        /// <summary>把源管理窗口的内容渲染成图片（不真正弹窗），同时验证窗口能构造。</summary>
+        private static void RenderSourceManager(DictationSettings settings, string path)
+        {
+            try
+            {
+                var window = new SourceManagerWindow(settings);
+                var content = window.Content as FrameworkElement;
+                if (content == null)
+                {
+                    Console.WriteLine("  [warn] 源管理窗口没有内容");
+                    return;
+                }
+
+                // 内容自带 18 的边距，直接渲染会被裁掉右侧；套一层 560 宽的画布再渲染
+                window.Content = null;
+                var host = new Border
+                {
+                    Background = Brushes.White,
+                    Width = 560,
+                    Child = content
+                };
+
+                host.Measure(new Size(560, double.PositiveInfinity));
+                host.Arrange(new Rect(0, 0, 560, host.DesiredSize.Height));
+                host.UpdateLayout();
+
+                int width = (int)Math.Ceiling(host.ActualWidth);
+                int height = (int)Math.Ceiling(host.ActualHeight);
+
+                var bitmap = new RenderTargetBitmap(width, height, 96, 96, PixelFormats.Pbgra32);
+                bitmap.Render(host);
+
+                var encoder = new PngBitmapEncoder();
+                encoder.Frames.Add(BitmapFrame.Create(bitmap));
+                using (var stream = File.Create(path))
+                    encoder.Save(stream);
+
+                Console.WriteLine("  已输出 " + Path.GetFileName(path) + "  " + width + "x" + height);
+                window.Close();
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine("  [warn] 源管理窗口渲染失败：" + ex.Message);
+            }
+        }
+
+        /// <summary>源模式：手动走一遍「取索引 → 填词库下拉 → 套用词库」，避开面板里的异步 UI 流程。</summary>
+        private static void SetupSourceMode(DictationPanel panel, DictationSettings settings, string root)
+        {
+            var source = WordBookStore.FindSource(settings, settings.English.SourceId);
+            if (source == null)
+            {
+                Console.WriteLine("  [warn] 找不到测试源");
+                return;
+            }
+
+            var service = new WordBookSourceService(WordBookStore.SourcesFolder);
+            var index = service.LoadIndexAsync(source, false, CancellationToken.None).GetAwaiter().GetResult();
+            Invoke(panel, "FillBookCombo", index, source);
+
+            var book = service.LoadBookAsync(source, index.Books[0], false, CancellationToken.None)
+                .GetAwaiter().GetResult();
+
+            Console.WriteLine("  源内词库：" + index.Books.Count + " 个，首个《" + index.Books[0].Name + "》"
+                + book.Items.Count + " 条，内嵌设置 " + (book.Settings == null ? "无" : "有"));
+
+            Invoke(panel, "ApplyBook", book, index.Books[0].Name, source, false, source.Name);
+        }
+
+        private static void RenderPanel(DictationSettings settings, SpeechService speech, string path, int? moveTo,
+            string localSourceRoot, string forceDisplay = null)
         {
             var panel = new DictationPanel(settings, speech);
 
             // 面板没进窗口时不会触发 Loaded，这里手动把语音列表填上
             Invoke(panel, "RefreshVoices");
+
+            if (!string.IsNullOrEmpty(localSourceRoot))
+                SetupSourceMode(panel, settings, localSourceRoot);
+
+            // 词库自带设置会覆盖面板设置，截图前显式指定要看的显示格式
+            if (!string.IsNullOrEmpty(forceDisplay))
+            {
+                settings.DisplayMode = forceDisplay;
+                Invoke(panel, "ApplySettingsToWidgets");
+            }
 
             if (moveTo.HasValue)
             {
