@@ -879,12 +879,24 @@
     return parts[parts.length - 1];
   }
 
-  /** 把任意路径收敛成 wordbanks/ 下的相对路径 */
+  /** 把任意路径收敛成 wordbanks/ 下的相对路径（保留子目录，拖整个文件夹进来时层级不丢） */
   function normalizePath(raw) {
-    var path = String(raw || "").replace(/\\/g, "/").replace(/^\.\//, "");
+    var path = String(raw || "").replace(/\\/g, "/").replace(/^[a-zA-Z]:\//, "").replace(/^\.\//, "").replace(/^\/+/, "");
     var i = path.indexOf("wordbanks/");
     if (i >= 0) return path.slice(i);
-    return "wordbanks/" + baseName(path);
+    return "wordbanks/" + path;
+  }
+
+  /** 目录层级 → group：去首尾斜杠、去空白，拒绝 . 和 .. */
+  function normalizeGroup(value) {
+    var raw = String(value == null ? "" : value).replace(/\\/g, "/").trim();
+    if (!raw) return { group: "", error: "" };
+    var parts = raw.split("/").map(function (part) { return part.trim(); }).filter(Boolean);
+    for (var i = 0; i < parts.length; i++) {
+      if (parts[i] === "." || parts[i] === "..") return { group: "", error: "group 里不能有 . 或 .." };
+    }
+    if (parts.join("/").length > 120) return { group: "", error: "group 太长（超过 120 个字符）" };
+    return { group: parts.join("/"), error: "" };
   }
 
   function checkRange(push, errors, value, label, min, max) {
@@ -926,14 +938,32 @@
 
     if (!data.schema) warnings.push(rel + "：建议写 \"schema\": \"iccce-dictation-book/1\"");
 
+    var subject = normalizeSubject(data.subject);
+
+    // 目录层级（第一层是学科的话不算，那只是仓库里用来分类的）
+    var parts = rel.split("/").slice(1, -1);
+    if (parts.length && subject && normalizeSubject(parts[0]) === subject) parts.shift();
+    var group = parts.join("/");
+
+    var declaredGroup = typeof data.group === "string" ? data.group
+      : typeof data.folder === "string" ? data.folder : "";
+    if (String(declaredGroup).trim()) {
+      var normalized = normalizeGroup(declaredGroup);
+      if (normalized.error) push(errors, normalized.error);
+      else group = normalized.group;
+    }
+
+    // id 带上目录：不同版本/年级下都叫 unit1.json 也不会撞车
     var id = typeof data.id === "string" ? data.id.trim() : "";
-    if (id && id !== stem) push(errors, "id（" + id + "）必须和文件名（" + stem + "）一致，或直接删掉 id 字段");
+    var expectedId = parts.length ? parts.join("/") + "/" + stem : stem;
+    if (id && id !== stem && id !== expectedId) {
+      push(errors, "id（" + id + "）必须和文件名（" + stem + "）或完整路径（" + expectedId + "）一致，或直接删掉 id 字段");
+    }
 
     var name = typeof data.name === "string" ? data.name.trim() : "";
     if (!name) push(errors, "缺少 name（词库名称）");
     else if (name.length > 60) push(errors, "name 超过 60 个字");
 
-    var subject = normalizeSubject(data.subject);
     if (!data.subject) push(errors, "缺少 subject，请写 english 或 chinese");
     else if (!subject) push(errors, "subject「" + data.subject + "」不认识，只能是 english 或 chinese");
 
@@ -1009,7 +1039,8 @@
     if (errors.length > 0) return { book: null, errors: errors, warnings: warnings };
 
     // 空字段不写进索引，和脚本保持一致
-    var book = { id: stem, name: name, subject: subject, language: language };
+    var book = { id: group ? group + "/" + stem : stem, name: name, subject: subject, language: language };
+    if (group) book.group = group;
     if (version) book.version = version;
     if (description) book.description = description;
     book.count = items.length;
@@ -1038,6 +1069,8 @@
       var rankA = SUBJECT_RANK[a.subject] == null ? 9 : SUBJECT_RANK[a.subject];
       var rankB = SUBJECT_RANK[b.subject] == null ? 9 : SUBJECT_RANK[b.subject];
       if (rankA !== rankB) return rankA - rankB;
+      var byGroup = String(a.group || "").localeCompare(String(b.group || ""), "zh-CN", { numeric: true });
+      if (byGroup !== 0) return byGroup;
       return String(a.name).localeCompare(String(b.name), "zh-CN", { numeric: true });
     });
 

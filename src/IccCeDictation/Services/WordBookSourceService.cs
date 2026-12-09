@@ -240,7 +240,65 @@ namespace IccCeDictation.Services
             if (string.IsNullOrWhiteSpace(book.Id)) book.Id = Path.GetFileNameWithoutExtension(book.Url);
             if (string.IsNullOrWhiteSpace(book.Name)) book.Name = book.Id;
 
+            // 目录层级：索引里写了就用；没写就按相对地址推（wordbanks/english/人教版/八年级/unit1.json）
+            book.Group = GetString(element, "group", "dir", "folder", "分组", "目录").Replace('\\', '/').Trim('/');
+            if (book.Group.Length == 0) book.Group = DeriveGroup(book.Url, book.Subject);
+
             return book;
+        }
+
+        /// <summary>
+        /// 从相对地址推目录层级：wordbanks/english/人教版/八年级/unit1.json → 人教版/八年级。
+        /// 只处理以 wordbanks/ 开头的相对地址，绝对地址（raw、镜像站）推不出来，交给索引里的 group。
+        /// 第一段如果是学科（english / 语文 …），只是仓库里用来分类的，不算进显示层级。
+        /// </summary>
+        internal static string DeriveGroup(string url, string subject)
+        {
+            var path = (url ?? "").Replace('\\', '/').Trim();
+            if (path.Length == 0) return "";
+
+            var cut = path.IndexOfAny(new[] { '?', '#' });
+            if (cut >= 0) path = path.Substring(0, cut);
+            if (path.IndexOf("://", StringComparison.Ordinal) >= 0) return "";
+
+            path = path.TrimStart('.', '/');
+            const string marker = "wordbanks/";
+            if (!path.StartsWith(marker, StringComparison.OrdinalIgnoreCase)) return "";
+
+            path = path.Substring(marker.Length);
+            var slash = path.LastIndexOf('/');
+            if (slash <= 0) return "";
+
+            var parts = path.Substring(0, slash).Split(new[] { '/' }, StringSplitOptions.RemoveEmptyEntries);
+            if (parts.Length == 0) return "";
+
+            var target = NormalizeSubject(subject);
+            var start = (target.Length > 0 && NormalizeSubject(parts[0]) == target) ? 1 : 0;
+
+            var kept = new List<string>();
+            for (int i = start; i < parts.Length; i++) kept.Add(parts[i]);
+            return string.Join("/", kept);
+        }
+
+        /// <summary>学科别名归一，只用于判断目录名是不是「学科层」。</summary>
+        private static string NormalizeSubject(string value)
+        {
+            switch ((value ?? "").Trim().ToLowerInvariant())
+            {
+                case "english":
+                case "en":
+                case "英语":
+                case "英文":
+                    return "english";
+                case "chinese":
+                case "zh":
+                case "cn":
+                case "语文":
+                case "中文":
+                    return "chinese";
+                default:
+                    return "";
+            }
         }
 
         private static string GetString(JsonElement obj, params string[] keys)

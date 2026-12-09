@@ -74,6 +74,12 @@ namespace IccCeDictation.Models
         /// <summary>词条数量，仅用于显示；实际以词库文件为准。</summary>
         public int Count { get; set; }
 
+        /// <summary>
+        /// 目录层级，例如「人教版/八年级」。空字符串表示直接放在源根目录。
+        /// 由索引里的 group 字段给出；没有时按词库相对地址推导。
+        /// </summary>
+        public string Group { get; set; } = "";
+
         /// <summary>词库文件地址，可相对于索引地址。</summary>
         public string Url { get; set; } = "";
 
@@ -82,6 +88,25 @@ namespace IccCeDictation.Models
 
         /// <summary>解析后的绝对地址（运行时填充）。</summary>
         public string ResolvedUrl { get; set; } = "";
+
+        /// <summary>显示用的完整层级：「人教版 / 八年级 / Unit 1」。</summary>
+        public string DisplayPath
+        {
+            get
+            {
+                var group = (Group ?? "").Replace('\\', '/').Trim('/');
+                if (group.Length == 0) return Name ?? "";
+                return group.Replace("/", " / ") + " / " + (Name ?? "");
+            }
+        }
+
+        /// <summary>层级拆成数组，供树形选择用。</summary>
+        public string[] GroupSegments()
+        {
+            var group = (Group ?? "").Replace('\\', '/').Trim('/');
+            if (group.Length == 0) return new string[0];
+            return group.Split(new[] { '/' }, StringSplitOptions.RemoveEmptyEntries);
+        }
 
         public override string ToString()
         {

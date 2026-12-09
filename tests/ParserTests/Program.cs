@@ -520,6 +520,30 @@ namespace ParserTests
             {
                 Pass("空索引报错（提示没有词库列表）");
             }
+
+            // 目录分级：group 字段 / 按地址推导 / 显示路径
+            var nested = WordBookSourceService.ParseIndex(@"{
+  ""books"": [
+    { ""id"": ""人教版/八年级/unit1"", ""name"": ""八年级 Unit 1"", ""subject"": ""english"",
+      ""group"": ""人教版/八年级"", ""url"": ""wordbanks/english/人教版/八年级/unit1.json"" },
+    { ""name"": ""语文第一单元"", ""subject"": ""chinese"",
+      ""url"": ""wordbanks/chinese/人教版/七年级/unit1.json"" }
+  ]
+}", "https://x.test/wordbank/index.json");
+
+            Check("group 原样读入", "人教版/八年级", nested.Books[0].Group);
+            Check("没写 group 时按地址推", "人教版/七年级", nested.Books[1].Group);
+            Check("显示路径带层级", "人教版 / 八年级 / 八年级 Unit 1", nested.Books[0].DisplayPath);
+            Check("层级拆成数组", 2, nested.Books[0].GroupSegments().Length);
+            Check("子目录里的词库能解析成绝对地址", true,
+                nested.Books[1].ResolvedUrl.Contains("/wordbank/wordbanks/chinese/") && nested.Books[1].ResolvedUrl.EndsWith("unit1.json"));
+
+            Check("推层级时跳过学科那一层", "人教版/八年级",
+                WordBookSourceService.DeriveGroup("wordbanks/english/人教版/八年级/unit1.json", "english"));
+            Check("平铺文件没有层级", "",
+                WordBookSourceService.DeriveGroup("wordbanks/en-sample.json", "english"));
+            Check("绝对地址推不出层级", "",
+                WordBookSourceService.DeriveGroup("https://raw.githubusercontent.com/o/r/main/wordbanks/a.json", "english"));
         }
 
         private static void TestOfficialSources()

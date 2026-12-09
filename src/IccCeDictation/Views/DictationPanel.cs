@@ -43,12 +43,13 @@ namespace IccCeDictation.Views
 
         // 词库源 / 词库
         private ComboBox _cmbSource;
-        private ComboBox _cmbBook;
+        private BookPathButton _bookPath;
         private TextBlock _sourceInfo;
         private readonly List<BookRef> _bookRefs = new List<BookRef>();
         private WordBookSource _currentSource;
         private SourceIndex _currentIndex;
         private WordBook _currentBook;
+        private BookRef _currentBookRef;
 
         // 卡片
         private TextBlock _cardMain;
@@ -119,7 +120,7 @@ namespace IccCeDictation.Views
             if (!_settings.GetActiveSubject().UsesSource)
                 LoadLocalBook(false);
             else
-                SetBookComboLoading("正在载入…");
+                SetBookPlaceholder("正在载入…");
 
             Loaded += OnLoaded;
             Unloaded += OnUnloaded;
@@ -171,9 +172,8 @@ namespace IccCeDictation.Views
             bookLabel.Margin = new Thickness(0, 0, 8, 0);
             bookRow.Children.Add(bookLabel);
 
-            _cmbBook = UiKit.Combo(236, OnBookChanged);
-            _cmbBook.Margin = new Thickness(0, 0, 8, 0);
-            bookRow.Children.Add(_cmbBook);
+            _bookPath = new BookPathButton("（未选择）", ChooseBook, 236);
+            bookRow.Children.Add(_bookPath);
 
             bookRow.Children.Add(new PillButton("本地 json…", ChooseLocalJson, PillStyle.Default, 12));
 
@@ -590,7 +590,7 @@ namespace IccCeDictation.Views
                 _suppressEvents = false;
             }
 
-            SetBookComboLoading(refresh ? "正在刷新…" : "正在载入…");
+            SetBookPlaceholder(refresh ? "正在刷新…" : "正在载入…");
             Status(refresh ? "正在刷新词库源…" : "正在读取词库源…");
 
             try
@@ -611,9 +611,7 @@ namespace IccCeDictation.Views
                     return;
                 }
 
-                _suppressEvents = true;
-                try { _cmbBook.SelectedItem = target; }
-                finally { _suppressEvents = false; }
+                SetCurrentBook(target);
 
                 await LoadBookAsync(source, target, refresh, announce);
             }
@@ -802,12 +800,9 @@ namespace IccCeDictation.Views
             _suppressEvents = true;
             try
             {
-                _cmbBook.Items.Clear();
-
                 if (index == null || index.Books == null || index.Books.Count == 0)
                 {
-                    _cmbBook.Items.Add("（这个源是空的）");
-                    _cmbBook.SelectedIndex = 0;
+                    SetBookPlaceholder("（这个源是空的）");
                     return;
                 }
 
@@ -816,17 +811,15 @@ namespace IccCeDictation.Views
                     if (!SubjectMatches(book.Subject)) continue;
                     book.SourceId = source == null ? "" : source.Id;
                     _bookRefs.Add(book);
-                    _cmbBook.Items.Add(book);
                 }
 
                 if (_bookRefs.Count == 0)
                 {
-                    _cmbBook.Items.Add("（没有" + _settings.GetActiveSubject().DisplayName + "词库）");
-                    _cmbBook.SelectedIndex = 0;
+                    SetBookPlaceholder("（没有" + _settings.GetActiveSubject().DisplayName + "词库）");
                     return;
                 }
 
-                _cmbBook.SelectedIndex = 0;
+                SetCurrentBook(_bookRefs[0]);
             }
             finally
             {
@@ -879,32 +872,33 @@ namespace IccCeDictation.Views
             return _bookRefs.Count == 0 ? null : _bookRefs[0];
         }
 
-        private void SetBookComboLoading(string text)
+        /// <summary>把「当前词库」显示成 人教版 / 八年级 / Unit 1，点一下开目录树。</summary>
+        private void SetCurrentBook(BookRef book)
         {
-            _suppressEvents = true;
-            try
-            {
-                _cmbBook.Items.Clear();
-                _cmbBook.Items.Add(text);
-                _cmbBook.SelectedIndex = 0;
-            }
-            finally
-            {
-                _suppressEvents = false;
-            }
+            _currentBookRef = book;
+            _bookPath.Text = book == null ? "（未选择）" : book.DisplayPath;
+            _bookPath.SetEnabled(book != null);
+        }
+
+        /// <summary>还没选出词库时的占位文字（正在载入 / 源是空的 / 本地文件…）。</summary>
+        private void SetBookPlaceholder(string text)
+        {
+            _currentBookRef = null;
+            _bookPath.Text = string.IsNullOrWhiteSpace(text) ? "（未选择）" : text;
+            _bookPath.SetEnabled(false);
         }
 
         private void ClearBooks(string text)
         {
             _bookRefs.Clear();
-            SetBookComboLoading(text);
+            SetBookPlaceholder(text);
         }
 
-        /// <summary>本地模式下把当前文件名显示在词库下拉里（它只是一个占位项）。</summary>
+        /// <summary>本地模式下把当前文件名显示在词库位置上（它只是一个占位项）。</summary>
         private void SetBookComboText(string text)
         {
             _bookRefs.Clear();
-            SetBookComboLoading(string.IsNullOrWhiteSpace(text) ? "（本地文件）" : text);
+            SetBookPlaceholder(string.IsNullOrWhiteSpace(text) ? "（本地文件）" : text);
         }
 
         private void ClearItems()
@@ -954,17 +948,32 @@ namespace IccCeDictation.Views
             _ = LoadSourceAsync(source, false, true);
         }
 
-        private void OnBookChanged()
+        /// <summary>点「当前词库」框：弹出目录树，选完直接载入。</summary>
+        private void ChooseBook()
         {
-            if (_suppressEvents || _loading) return;
+            if (_bookRefs.Count == 0) return;
 
-            var book = _cmbBook.SelectedItem as BookRef;
-            if (book == null) return;
+            var window = new BookPickerWindow(_bookRefs, _currentBookRef);
+            try
+            {
+                var owner = Application.Current == null ? null : Application.Current.MainWindow;
+                if (owner != null && !ReferenceEquals(owner, window) && owner.IsVisible)
+                    window.Owner = owner;
+            }
+            catch (Exception)
+            {
+                // 拿不到宿主窗口就自己居中
+            }
+
+            var ok = window.ShowDialog();
+            if (ok != true || window.Selected == null) return;
+            if (ReferenceEquals(window.Selected, _currentBookRef)) return;
 
             var source = _cmbSource.SelectedItem as WordBookSource;
             if (source == null || source.Id.Length == 0) return;
 
-            _ = LoadBookAsync(source, book, false, true);
+            SetCurrentBook(window.Selected);
+            _ = LoadBookAsync(source, window.Selected, false, true);
         }
 
         private void RefreshCurrentSource()

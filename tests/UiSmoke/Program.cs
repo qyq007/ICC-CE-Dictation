@@ -87,6 +87,9 @@ namespace UiSmoke
             // 6) 源管理窗口
             RenderSourceManager(settings, Path.Combine(outDir, "source-manager.png"));
 
+            // 7) 选词库的目录树
+            RenderBookPicker(Path.Combine(outDir, "book-picker.png"));
+
             Console.WriteLine();
             Console.WriteLine("图片输出目录：" + outDir);
             Console.WriteLine("通过 " + _pass + " 项，失败 " + _fail + " 项");
@@ -168,11 +171,11 @@ namespace UiSmoke
             }
         }
 
-        /// <summary>造一个本地目录源，用来验证源模式的面板显示。</summary>
+        /// <summary>造一个本地目录源（带 版本/年级 子目录），用来验证源模式的面板显示。</summary>
         private static string BuildLocalSource(string root)
         {
             var sourceRoot = Path.Combine(root, "shared-source");
-            var books = Path.Combine(sourceRoot, "books");
+            var books = Path.Combine(sourceRoot, "books", "人教版", "八年级");
             Directory.CreateDirectory(books);
 
             File.WriteAllText(Path.Combine(books, "unit1.json"), @"{
@@ -191,8 +194,10 @@ namespace UiSmoke
   ""name"": ""学校共享词库"",
   ""settings"": { ""rate"": 3, ""intervalSeconds"": 2 },
   ""books"": [
-    { ""id"": ""en-8a-u1"", ""name"": ""八年级上册 Unit 1"", ""subject"": ""english"", ""count"": 3, ""url"": ""books/unit1.json"" },
-    { ""id"": ""zh-7a-1"", ""name"": ""七年级上册 第一单元"", ""subject"": ""chinese"", ""count"": 20, ""url"": ""books/unit1.json"" }
+    { ""id"": ""en-8a-u1"", ""name"": ""八年级上册 Unit 1"", ""subject"": ""english"", ""count"": 3,
+      ""group"": ""人教版/八年级"", ""url"": ""books/人教版/八年级/unit1.json"" },
+    { ""id"": ""zh-7a-1"", ""name"": ""七年级上册 第一单元"", ""subject"": ""chinese"", ""count"": 20,
+      ""group"": ""人教版/七年级"", ""url"": ""books/人教版/八年级/unit1.json"" }
   ]
 }", new System.Text.UTF8Encoding(false));
 
@@ -231,12 +236,14 @@ namespace UiSmoke
             SynchronizationContext.SetSynchronizationContext(previous);
 
             var items = (List<WordEntry>)GetField(panel, "_items");
-            var combo = (ComboBox)GetField(panel, "_cmbBook");
+            var books = (List<BookRef>)GetField(panel, "_bookRefs");
+            var path = (FrameworkElement)GetField(panel, "_bookPath");
             var status = (TextBlock)GetField(panel, "_status");
             var info = (TextBlock)GetField(panel, "_sourceInfo");
 
             Console.WriteLine("  [流程] 词条 " + (items == null ? -1 : items.Count)
-                + "，词库下拉 " + (combo == null ? -1 : combo.Items.Count)
+                + "，词库 " + (books == null ? -1 : books.Count)
+                + "，当前「" + (path == null ? "" : Convert.ToString(path.ToolTip)) + "」"
                 + "，信息栏「" + (info == null ? "" : info.Text) + "」");
             Console.WriteLine("  [流程] 状态：" + (status == null ? "" : status.Text));
 
@@ -508,6 +515,57 @@ namespace UiSmoke
                 encoder.Save(stream);
 
             Console.WriteLine("  已输出 " + Path.GetFileName(path) + "  " + width + "x" + height);
+        }
+
+        /// <summary>把「选词库」的目录树渲染成图片，同时验证层级、选中、搜索都正常。</summary>
+        private static void RenderBookPicker(string path)
+        {
+            try
+            {
+                var books = new List<BookRef>
+                {
+                    new BookRef { Id = "人教版/八年级/unit1", Name = "八年级英语 Unit 1", Group = "人教版/八年级", Count = 22, Subject = "english" },
+                    new BookRef { Id = "人教版/八年级/unit2", Name = "八年级英语 Unit 2", Group = "人教版/八年级", Count = 8, Subject = "english" },
+                    new BookRef { Id = "人教版/七年级/unit1", Name = "七年级英语 Unit 1", Group = "人教版/七年级", Count = 12, Subject = "english" },
+                    new BookRef { Id = "外研版/八年级/unit1", Name = "八年级英语 Unit 1（外研版）", Group = "外研版/八年级", Count = 6, Subject = "english" }
+                };
+
+                var window = new BookPickerWindow(books, books[1]);
+                var tree = (TreeView)GetField(window, "_tree");
+                var filter = (TextBox)GetField(window, "_filter");
+
+                Check("选择窗顶层两个版本", 2, tree.Items.Count);
+                Check("人教版下两个年级", 2, ((TreeViewItem)tree.Items[0]).Items.Count);
+                Check("当前词库被选中", true,
+                    tree.SelectedItem is TreeViewItem && ReferenceEquals(((TreeViewItem)tree.SelectedItem).Tag, books[1]));
+
+                var content = window.Content as FrameworkElement;
+                window.Content = null;
+                var host = new Border { Background = Brushes.White, Width = 520, Child = content };
+                host.Measure(new Size(520, 600));
+                host.Arrange(new Rect(0, 0, 520, 600));
+                host.UpdateLayout();
+
+                var bitmap = new RenderTargetBitmap(520, 600, 96, 96, PixelFormats.Pbgra32);
+                bitmap.Render(host);
+
+                var encoder = new PngBitmapEncoder();
+                encoder.Frames.Add(BitmapFrame.Create(bitmap));
+                using (var stream = File.Create(path))
+                    encoder.Save(stream);
+
+                Console.WriteLine("  已输出 " + Path.GetFileName(path) + "  520x600");
+
+                // 搜索：只剩外研版
+                filter.Text = "外研";
+                Check("搜索后只剩一个版本", 1, tree.Items.Count);
+
+                window.Close();
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine("  [warn] 选择窗渲染失败：" + ex.Message);
+            }
         }
 
         private static object GetField(object target, string name)
