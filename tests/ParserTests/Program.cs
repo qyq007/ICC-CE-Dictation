@@ -59,6 +59,7 @@ namespace ParserTests
                 TestSpelling();
                 TestSourceIndex(workDir);
                 TestOfficialSources();
+                TestMirrorGuard();
                 TestSourceAddresses();
                 TestLocalSource(workDir);
                 TestSourceSanitize();
@@ -534,7 +535,9 @@ namespace ParserTests
                 OfficialSources.All[0].IsOfficial && OfficialSources.All[1].IsOfficial);
             Check("快速源由镜像根拼出", true,
                 OfficialSources.FastIndexUrl == OfficialSources.MirrorRoot.TrimEnd('/') + "/index.json");
-            Check("快速源仍是占位地址（等填镜像域名）", true, OfficialSources.IsPlaceholder(OfficialSources.FastIndexUrl));
+            Check("快速源已配置成镜像站", true, !OfficialSources.IsPlaceholder(OfficialSources.FastIndexUrl));
+            Check("快速源指向 qiyiqi.gt.tc", true,
+                OfficialSources.FastIndexUrl == "https://qiyiqi.gt.tc/wordbank/index.json");
             Check("快速源名字含「访问」", true, OfficialSources.All[0].Name.Contains("快速访问"));
             Check("慢速源名字含「访问」", true, OfficialSources.All[1].Name.Contains("慢速访问"));
             Check("慢速源指向词库仓库", true,
@@ -560,6 +563,28 @@ namespace ParserTests
             Check("合并-源预设显示格式", "hidden", merged.DisplayMode);
             Check("合并-词库为空时用源预设", 3, BookSettings.Combine(preset, null).IntervalSeconds ?? -1);
             Check("合并-两层都空", true, BookSettings.Combine(null, null) == null);
+        }
+
+        private static void TestMirrorGuard()
+        {
+            Section("镜像站浏览器验证（免费虚拟主机）");
+
+            // 真实抓到的一段验证页：a 当密钥、b 当 IV，AES-128-CBC 解 c，结果就是 __test
+            const string page =
+                "<html><body><script type=\"text/javascript\" src=\"/aes.js\" ></script><script>" +
+                "var a=toNumbers(\"f655ba9d09a112d4968c63579db590b4\")," +
+                "b=toNumbers(\"98344c2eee86c3994890592585b49f80\")," +
+                "c=toNumbers(\"b11ed2d39d388649edf36fdac8e6d4e7\");" +
+                "document.cookie=\"__test=\"+toHex(slowAES.decrypt(c,2,a,b))+\"; max-age=21600\";" +
+                "location.href=\"https://qiyiqi.gt.tc/wordbank/index.json?i=1\";</script></body></html>";
+
+            Check("识别验证页", true, MirrorGuard.LooksLikeChallenge(page));
+            Check("词库 json 不误判", false,
+                MirrorGuard.LooksLikeChallenge("{\"name\":\"八年级英语\",\"books\":[]}"));
+            Check("解出的 __test", "5b503900406aee157964aa7fba923979", MirrorGuard.Solve(page));
+            Check("普通 html 不硬解", true, MirrorGuard.Solve("<html><body>hello</body></html>") == null);
+            Check("验证后补 ?i=1", "https://a.com/x.json?i=1", MirrorGuard.WithProbe("https://a.com/x.json"));
+            Check("已有参数用 &", "https://a.com/x.json?t=1&i=1", MirrorGuard.WithProbe("https://a.com/x.json?t=1"));
         }
 
         private static void TestSourceAddresses()

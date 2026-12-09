@@ -27,6 +27,9 @@ namespace IccCeDictation.Services
     ///   · Release：索引里带 base，插件按 base 去 raw.githubusercontent.com 取，
     ///     所以慢速源不需要额外托管，但国内访问 raw 会慢一些。
     ///
+    /// 镜像站是免费虚拟主机（InfinityFree 系，*.gt.tc），每个请求会先回一段 JS 验证页，
+    /// 由 <see cref="MirrorGuard"/> 用 AES 算出 __test cookie 后再取，用户无感。
+    ///
     /// 留空或仍是 example.com 时，界面上会显示"官方源未配置"。
     /// </summary>
     public static class OfficialSources
@@ -34,9 +37,9 @@ namespace IccCeDictation.Services
         /// <summary>
         /// 官方源 · 快速访问的站点根地址（虚拟主机，只能手动上传文件）。
         /// 只改这一处：索引地址 = MirrorRoot + "index.json"。
-        /// 例如 "https://dictation.example.cn/" 或 "https://example.cn/wordbank/"。
+        /// 放在 /wordbank/ 子目录，避免覆盖站点根目录下的博客首页。
         /// </summary>
-        public const string MirrorRoot = "https://example.com/dictation-wordbank/";
+        public const string MirrorRoot = "https://qiyiqi.gt.tc/wordbank/";
 
         /// <summary>
         /// 官方源 · 快速访问的索引地址。由 MirrorRoot 拼出来，别单独改。

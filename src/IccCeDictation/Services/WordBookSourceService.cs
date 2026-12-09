@@ -517,15 +517,25 @@ namespace IccCeDictation.Services
         {
             try
             {
-                using (var response = await Client.GetAsync(url, HttpCompletionOption.ResponseContentRead, ct)
-                    .ConfigureAwait(false))
-                {
-                    if (!response.IsSuccessStatusCode)
-                        throw new InvalidOperationException(DescribeStatus((int)response.StatusCode, url));
+                var text = await GetTextAsync(url, GetCookie(url), ct).ConfigureAwait(false);
 
-                    var bytes = await response.Content.ReadAsByteArrayAsync().ConfigureAwait(false);
-                    return DecodeText(bytes);
+                // 免费虚拟主机（InfinityFree 系）先给一段浏览器验证页，算出 __test 再要一次
+                if (MirrorGuard.LooksLikeChallenge(text))
+                {
+                    var ticket = MirrorGuard.Solve(text);
+                    if (string.IsNullOrEmpty(ticket))
+                        throw new InvalidOperationException(
+                            "镜像站要求浏览器验证，插件读不到内容：" + url
+                            + "。可以先用「慢速访问」，或把镜像换到不做验证的静态主机。");
+
+                    StoreCookie(url, ticket);
+                    text = await GetTextAsync(MirrorGuard.WithProbe(url), ticket, ct).ConfigureAwait(false);
+
+                    if (MirrorGuard.LooksLikeChallenge(text))
+                        throw new InvalidOperationException("镜像站的浏览器验证没有通过：" + url);
                 }
+
+                return text;
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
@@ -539,6 +549,79 @@ namespace IccCeDictation.Services
             {
                 throw new InvalidOperationException("请求超时（" + url + "），请检查网络或换个源。", ex);
             }
+        }
+
+        private static async Task<string> GetTextAsync(string url, string cookie, CancellationToken ct)
+        {
+            using (var request = new HttpRequestMessage(HttpMethod.Get, url))
+            {
+                if (!string.IsNullOrEmpty(cookie))
+                    request.Headers.TryAddWithoutValidation("Cookie", "__test=" + cookie);
+
+                using (var response = await Client.SendAsync(request, HttpCompletionOption.ResponseContentRead, ct)
+                    .ConfigureAwait(false))
+                {
+                    if (!response.IsSuccessStatusCode)
+                        throw new InvalidOperationException(DescribeStatus((int)response.StatusCode, url));
+
+                    var bytes = await response.Content.ReadAsByteArrayAsync().ConfigureAwait(false);
+                    return DecodeText(bytes);
+                }
+            }
+        }
+
+        /// <summary>镜像站的验证 cookie，按站点缓存（主机返回的有效期是 6 小时，这里留点余量）。</summary>
+        private static readonly Dictionary<string, CookieTicket> Cookies =
+            new Dictionary<string, CookieTicket>(StringComparer.OrdinalIgnoreCase);
+
+        private static readonly object CookieLock = new object();
+
+        private sealed class CookieTicket
+        {
+            public string Value;
+            public DateTime ExpiresUtc;
+        }
+
+        private static string GetCookie(string url)
+        {
+            var host = HostOf(url);
+            if (host.Length == 0) return null;
+
+            lock (CookieLock)
+            {
+                CookieTicket ticket;
+                if (!Cookies.TryGetValue(host, out ticket)) return null;
+                if (ticket.ExpiresUtc <= DateTime.UtcNow)
+                {
+                    Cookies.Remove(host);
+                    return null;
+                }
+                return ticket.Value;
+            }
+        }
+
+        private static void StoreCookie(string url, string value)
+        {
+            var host = HostOf(url);
+            if (host.Length == 0 || string.IsNullOrEmpty(value)) return;
+
+            lock (CookieLock)
+            {
+                Cookies[host] = new CookieTicket
+                {
+                    Value = value,
+                    ExpiresUtc = DateTime.UtcNow.AddHours(5.5)
+                };
+            }
+        }
+
+        private static string HostOf(string url)
+        {
+            Uri uri;
+            if (Uri.TryCreate((url ?? "").Trim(), UriKind.Absolute, out uri)
+                && (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps))
+                return uri.Host;
+            return "";
         }
 
         private static string DescribeStatus(int code, string url)

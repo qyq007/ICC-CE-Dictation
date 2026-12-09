@@ -23,6 +23,7 @@
     <Compile Include="..\..\src\IccCeDictation\Services\WordBookStore.cs" Link="Services\WordBookStore.cs" />
     <Compile Include="..\..\src\IccCeDictation\Services\WordBookSourceService.cs" Link="Services\WordBookSourceService.cs" />
     <Compile Include="..\..\src\IccCeDictation\Services\OfficialSources.cs" Link="Services\OfficialSources.cs" />
+    <Compile Include="..\..\src\IccCeDictation\Services\MirrorGuard.cs" Link="Services\MirrorGuard.cs" />
     <Compile Include="..\..\src\IccCeDictation\Services\DictationEngine.cs" Link="Services\DictationEngine.cs" />
   </ItemGroup>
 

@@ -178,6 +178,10 @@ IccCeDictation.deps.json
 `src/IccCeDictation/Services/OfficialSources.cs` 顶部改（`MirrorRoot` / `SlowIndexUrl`），
 改完重新打包；用户在界面上改不动它。
 
+快速源现在是 `https://qiyiqi.gt.tc/wordbank/`。免费虚拟主机会给每个请求先回一段 JS 验证页，
+插件用 `Services/MirrorGuard.cs` 把那段页面的 AES 解出 `__test` cookie 再取一次，用户无感；
+算不出来时只影响快速源，慢速源照常可用。
+
 词库数据放在独立仓库 **[Dictation-wordbank](https://github.com/qyq007/Dictation-wordbank)**：
 加词库、提 PR、自动审批、索引发布、镜像包上传一整套见
 **[docs/词库仓库.md](docs/词库仓库.md)**。
