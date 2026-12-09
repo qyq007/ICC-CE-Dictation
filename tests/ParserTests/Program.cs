@@ -561,7 +561,8 @@ namespace ParserTests
                 OfficialSources.FastIndexUrl == OfficialSources.MirrorRoot.TrimEnd('/') + "/index.json");
             Check("快速源已配置成镜像站", true, !OfficialSources.IsPlaceholder(OfficialSources.FastIndexUrl));
             Check("快速源指向 qiyiqi.gt.tc", true,
-                OfficialSources.FastIndexUrl == "https://qiyiqi.gt.tc/wordbank/index.json");
+                OfficialSources.FastIndexUrl
+                    == "https://qiyiqi.gt.tc/projects/Dictation-wordbank/wordbank/index.json");
             Check("快速源名字含「访问」", true, OfficialSources.All[0].Name.Contains("快速访问"));
             Check("慢速源名字含「访问」", true, OfficialSources.All[1].Name.Contains("慢速访问"));
             Check("慢速源指向词库仓库", true,
@@ -600,7 +601,7 @@ namespace ParserTests
                 "b=toNumbers(\"98344c2eee86c3994890592585b49f80\")," +
                 "c=toNumbers(\"b11ed2d39d388649edf36fdac8e6d4e7\");" +
                 "document.cookie=\"__test=\"+toHex(slowAES.decrypt(c,2,a,b))+\"; max-age=21600\";" +
-                "location.href=\"https://qiyiqi.gt.tc/wordbank/index.json?i=1\";</script></body></html>";
+                "location.href=\"https://qiyiqi.gt.tc/projects/Dictation-wordbank/wordbank/index.json?i=1\";</script></body></html>";
 
             Check("识别验证页", true, MirrorGuard.LooksLikeChallenge(page));
             Check("词库 json 不误判", false,

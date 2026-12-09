@@ -37,9 +37,9 @@ namespace IccCeDictation.Services
         /// <summary>
         /// 官方源 · 快速访问的站点根地址（虚拟主机，只能手动上传文件）。
         /// 只改这一处：索引地址 = MirrorRoot + "index.json"。
-        /// 放在 /wordbank/ 子目录，避免覆盖站点根目录下的博客首页。
+        /// 站点根目录下还挂着博客，所以镜像放在 /projects/Dictation-wordbank/wordbank/ 这个子目录里。
         /// </summary>
-        public const string MirrorRoot = "https://qiyiqi.gt.tc/wordbank/";
+        public const string MirrorRoot = "https://qiyiqi.gt.tc/projects/Dictation-wordbank/wordbank/";
 
         /// <summary>
         /// 官方源 · 快速访问的索引地址。由 MirrorRoot 拼出来，别单独改。

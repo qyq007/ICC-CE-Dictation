@@ -1,0 +1,160 @@
+using System;
+using System.Runtime.InteropServices;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Interop;
+using System.Windows.Media;
+using System.Windows.Threading;
+using IccCeDictation.Views;
+
+namespace DialogSmoke
+{
+    /// <summary>
+    /// 验证 DialogHost：插件的窗口（词库源管理 / 选择词库）必须浮在听写面板之上。
+    /// 面板在宿主的 Popup 里，所以这里照原样搭一个「宿主窗口 + Popup + 面板」的场景，
+    /// 真的把对话框显示出来，然后查 Win32 的 Owner 句柄和顶层窗口的 Z 序。
+    /// </summary>
+    internal static class Program
+    {
+        private const int GwOwner = 4;
+        private const uint GwHwndNext = 2;
+        private const int GwlExStyle = -20;
+        private const int WsExTopmost = 0x00000008;
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetWindow(IntPtr hWnd, uint uCmd);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetTopWindow(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        private static extern int GetWindowLong(IntPtr hWnd, int nIndex);
+
+        [STAThread]
+        private static int Main()
+        {
+            Console.OutputEncoding = System.Text.Encoding.UTF8;
+
+            // OnLastWindowClose 会在第一个窗口关掉时把整个 Application 收掉，后面就建不出 HWND 了
+            var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+            var failed = 0;
+
+            Section("面板在普通 Popup 里");
+            RunScene(false, ref failed);
+
+            Section("面板在置顶浮窗里");
+            RunScene(true, ref failed);
+
+            Section("面板还没上屏（自测里直接构造窗口）");
+            var orphanDialog = new Window { Width = 200, Height = 120 };
+            DialogHost.Attach(orphanDialog, new Border());
+            Check("不抛异常，退回屏幕居中", WindowStartupLocation.CenterScreen,
+                orphanDialog.WindowStartupLocation, ref failed);
+
+            Console.WriteLine(failed == 0 ? "\n通过，失败 0 项" : "\n失败 " + failed + " 项");
+            return failed;
+        }
+
+        /// <summary>搭一个宿主窗口 + Popup + 面板，开一个对话框，检查层级。</summary>
+        private static void RunScene(bool topmost, ref int failed)
+        {
+            var host = new Window
+            {
+                Width = 420,
+                Height = 320,
+                Title = topmost ? "宿主（置顶）" : "宿主",
+                Left = 120,
+                Top = 120,
+                Topmost = topmost
+            };
+
+            var panel = new Border { Width = 300, Height = 200, Background = Brushes.White };
+            var popup = new Popup
+            {
+                Child = panel,
+                StaysOpen = true,
+                PlacementTarget = host,
+                Placement = PlacementMode.Center
+            };
+
+            host.Show();
+            Pump();
+            host.Activate();
+            Pump();
+            popup.IsOpen = true;
+            Pump();
+
+            var popupHwnd = HandleOf(panel);
+            if (popupHwnd == IntPtr.Zero)
+            {
+                Console.WriteLine("  [!!] Popup 没建出 HWND，场景无效");
+                failed++;
+                host.Close();
+                return;
+            }
+
+            Console.WriteLine("  popup  hwnd = 0x" + popupHwnd.ToString("X")
+                + "，exstyle = 0x" + GetWindowLong(popupHwnd, GwlExStyle).ToString("X"));
+
+            var dialog = new Window { Width = 260, Height = 180, Title = "词库源管理" };
+            DialogHost.Attach(dialog, panel);
+
+            var dialogHwnd = new WindowInteropHelper(dialog).EnsureHandle();
+            dialog.Show();
+            Pump();
+
+            Check("对话框的 Win32 Owner 就是 Popup", popupHwnd, GetWindow(dialogHwnd, GwOwner), ref failed);
+            Check("置顶状态跟着宿主走", (GetWindowLong(popupHwnd, GwlExStyle) & WsExTopmost) != 0,
+                dialog.Topmost, ref failed);
+            Check("Z 序上盖住 Popup", true, IsAbove(dialogHwnd, popupHwnd), ref failed);
+
+            dialog.Close();
+            popup.IsOpen = false;
+            host.Close();
+            Pump();
+        }
+
+        private static void Pump()
+        {
+            Dispatcher.CurrentDispatcher.Invoke(new Action(() => { }), DispatcherPriority.Background);
+        }
+
+        /// <summary>在顶层窗口的 Z 序链里，a 是否排在 b 前面（= 盖在 b 上面）。</summary>
+        private static bool IsAbove(IntPtr a, IntPtr b)
+        {
+            int index = 0, indexA = -1, indexB = -1;
+            var hwnd = GetTopWindow(IntPtr.Zero);
+
+            while (hwnd != IntPtr.Zero && index < 4000)
+            {
+                if (hwnd == a) indexA = index;
+                if (hwnd == b) indexB = index;
+                hwnd = GetWindow(hwnd, GwHwndNext);
+                index++;
+            }
+
+            Console.WriteLine("    Z 序：dialog = " + indexA + "，popup = " + indexB);
+            return indexA >= 0 && indexB >= 0 && indexA < indexB;
+        }
+
+        private static IntPtr HandleOf(Visual visual)
+        {
+            var source = PresentationSource.FromVisual(visual) as HwndSource;
+            return source == null ? IntPtr.Zero : source.Handle;
+        }
+
+        private static void Section(string title)
+        {
+            Console.WriteLine("\n[" + title + "]");
+        }
+
+        private static void Check(string label, object expected, object actual, ref int failed)
+        {
+            var ok = Equals(expected, actual);
+            if (!ok) failed++;
+            Console.WriteLine((ok ? "  [ok] " : "  [!!] ") + label + " = " + actual
+                + (ok ? "" : "（期望 " + expected + "）"));
+        }
+    }
+}

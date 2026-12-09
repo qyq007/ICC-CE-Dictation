@@ -954,16 +954,7 @@ namespace IccCeDictation.Views
             if (_bookRefs.Count == 0) return;
 
             var window = new BookPickerWindow(_bookRefs, _currentBookRef);
-            try
-            {
-                var owner = Application.Current == null ? null : Application.Current.MainWindow;
-                if (owner != null && !ReferenceEquals(owner, window) && owner.IsVisible)
-                    window.Owner = owner;
-            }
-            catch (Exception)
-            {
-                // 拿不到宿主窗口就自己居中
-            }
+            DialogHost.Attach(window, this);
 
             var ok = window.ShowDialog();
             if (ok != true || window.Selected == null) return;
@@ -994,16 +985,7 @@ namespace IccCeDictation.Views
         private void ManageSources()
         {
             var window = new SourceManagerWindow(_settings);
-            try
-            {
-                var owner = Application.Current == null ? null : Application.Current.MainWindow;
-                if (owner != null && !ReferenceEquals(owner, window) && owner.IsVisible)
-                    window.Owner = owner;
-            }
-            catch (Exception)
-            {
-                // 宿主窗口拿不到就让窗口自己居中
-            }
+            DialogHost.Attach(window, this);
 
             window.ShowDialog();
 

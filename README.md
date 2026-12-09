@@ -179,7 +179,7 @@ IccCeDictation.deps.json
 `src/IccCeDictation/Services/OfficialSources.cs` 顶部改（`MirrorRoot` / `SlowIndexUrl`），
 改完重新打包；用户在界面上改不动它。
 
-快速源现在是 `https://qiyiqi.gt.tc/wordbank/`。免费虚拟主机会给每个请求先回一段 JS 验证页，
+快速源现在是 `https://qiyiqi.gt.tc/projects/Dictation-wordbank/wordbank/`。免费虚拟主机会给每个请求先回一段 JS 验证页，
 插件用 `Services/MirrorGuard.cs` 把那段页面的 AES 解出 `__test` cookie 再取一次，用户无感；
 算不出来时只影响快速源，慢速源照常可用。
 
@@ -283,16 +283,19 @@ ICC-CE-Dictation/
 │  │  └─ DictationEngine.cs      听写队列（随机 / 顺序 / 上一个下一个）
 │  └─ Views/
 │     ├─ UiKit.cs                控件工厂、扁平按钮
+│     ├─ DialogHost.cs           让插件窗口浮在面板（Popup）之上
 │     ├─ DictationPanel.cs       主面板
+│     ├─ BookPickerWindow.cs     按目录树选词库
 │     └─ SourceManagerWindow.cs  源管理窗口
 ├─ web/index.html                老师用的 JSON 生成器（单文件，可直接托管）
 ├─ samples/                      示例词库 / 示例 docx / 完整示例源
 ├─ docs/                         词库格式、词库源、词库仓库说明
 ├─ tools/pack.ps1                构建 + 打包 + 可选安装
 └─ tests/
-   ├─ ParserTests/               行解析 / 导入 / json / 源 / 队列（171 项断言，无 UI 依赖）
-   ├─ UiSmoke/                   语音引擎冒烟 + 面板与源管理窗口渲染成 PNG
-   └─ HostUiSmoke/               真实构造宿主控件，验证按钮与弹窗外壳
+   ├─ ParserTests/               行解析 / 导入 / json / 源 / 队列（188 项断言，无 UI 依赖）
+   ├─ UiSmoke/                   语音引擎冒烟 + 面板、选择窗与源管理窗渲染成 PNG
+   ├─ HostUiSmoke/               真实构造宿主控件，验证按钮与弹窗外壳
+   └─ DialogSmoke/               真开窗口查 Owner 与 Z 序，确认对话框不被面板挡住
 ```
 
 词库数据不在本仓库，在 **[Dictation-wordbank](https://github.com/qyq007/Dictation-wordbank)**：
@@ -301,7 +304,7 @@ ICC-CE-Dictation/
 ## 测试
 
 ```powershell
-# 逻辑测试（171 项）
+# 逻辑测试（188 项）
 dotnet run --project tests/ParserTests
 
 # 预览某个 docx / txt 会解析成什么
@@ -316,6 +319,9 @@ dotnet run --project tests/UiSmoke
 
 # 宿主控件集成（ToolbarImageButton / PopupShellContent）
 dotnet run --project tests/HostUiSmoke
+
+# 对话框层级（真开窗口，查 Owner 与 Z 序；需要有桌面会话）
+dotnet run --project tests/DialogSmoke
 ```
 
 ## 已知限制

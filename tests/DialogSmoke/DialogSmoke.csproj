@@ -1,0 +1,30 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    对话框层级冒烟测试。
+
+    面板挂在宿主的 Popup 里（另一个顶层 HWND），插件自己的窗口如果只认
+    Application.MainWindow 当 Owner，就会被打字面板压住——"设置源"窗口一打开就被挡住。
+    这里真的把 Popup 和对话框都显示出来，查 Win32 的 Owner 与 Z 序，确认修好了。
+
+    运行：dotnet run 加项目参数 tests/DialogSmoke
+    （需要有桌面会话，会短暂弹出两个窗口）
+  -->
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <Nullable>disable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <RootNamespace>DialogSmoke</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="Program.cs" />
+    <Compile Include="..\..\src\IccCeDictation\Views\DialogHost.cs" Link="Views\DialogHost.cs" />
+  </ItemGroup>
+
+</Project>
