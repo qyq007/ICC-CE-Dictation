@@ -954,9 +954,8 @@ namespace IccCeDictation.Views
             if (_bookRefs.Count == 0) return;
 
             var window = new BookPickerWindow(_bookRefs, _currentBookRef);
-            DialogHost.Attach(window, this);
 
-            var ok = window.ShowDialog();
+            var ok = DialogHost.Show(window, this);
             if (ok != true || window.Selected == null) return;
             if (ReferenceEquals(window.Selected, _currentBookRef)) return;
 
@@ -985,9 +984,7 @@ namespace IccCeDictation.Views
         private void ManageSources()
         {
             var window = new SourceManagerWindow(_settings);
-            DialogHost.Attach(window, this);
-
-            window.ShowDialog();
+            DialogHost.Show(window, this);
 
             if (!window.Changed) return;
 

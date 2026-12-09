@@ -25,9 +25,31 @@ namespace IccCeDictation.Views
         [DllImport("user32.dll")]
         private static extern int GetWindowLong(IntPtr hWnd, int nIndex);
 
-        /// <summary>把对话框挂到 <paramref name="anchor"/> 所在的那个顶层窗口上。</summary>
-        public static void Attach(Window dialog, Visual anchor)
+        /// <summary>
+        /// 以模态方式打开对话框：挂好 Owner，并在对话框关掉之前把面板禁用。
+        /// WPF 的 ShowDialog 只会禁用 Window，面板挂在 Popup 里禁不到，不禁用的话
+        /// 用户在弹窗期间还能点面板上的按钮（比如再开一个源管理窗口）。
+        /// </summary>
+        public static bool? Show(Window dialog, FrameworkElement anchor)
         {
+            if (dialog == null) return null;
+
+            Attach(dialog, anchor);
+
+            var restore = anchor != null && anchor.IsEnabled;
+            try
+            {
+                if (restore) anchor.IsEnabled = false;
+                return dialog.ShowDialog();
+            }
+            finally
+            {
+                if (restore) anchor.IsEnabled = true;
+            }
+        }
+
+        /// <summary>把对话框挂到 <paramref name="anchor"/> 所在的那个顶层窗口上。</summary>
+        public static void Attach(Window dialog, Visual anchor)        {
             if (dialog == null) return;
 
             var hwnd = HandleOf(anchor);

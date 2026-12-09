@@ -52,8 +52,50 @@ namespace DialogSmoke
             Check("不抛异常，退回屏幕居中", WindowStartupLocation.CenterScreen,
                 orphanDialog.WindowStartupLocation, ref failed);
 
+            Section("模态期间禁用面板，关掉后恢复");
+            RunModalScene(ref failed);
+
             Console.WriteLine(failed == 0 ? "\n通过，失败 0 项" : "\n失败 " + failed + " 项");
             return failed;
+        }
+
+        /// <summary>ShowDialog 期间面板要禁用（Popup 里的控件 WPF 自己管不到），关掉后恢复。</summary>
+        private static void RunModalScene(ref int failed)
+        {
+            var host = new Window { Width = 420, Height = 320, Left = 160, Top = 160 };
+            var panel = new Border { Width = 300, Height = 200, Background = Brushes.White };
+            var popup = new Popup
+            {
+                Child = panel,
+                StaysOpen = true,
+                PlacementTarget = host,
+                Placement = PlacementMode.Center
+            };
+
+            host.Show();
+            Pump();
+            popup.IsOpen = true;
+            Pump();
+
+            var dialog = new Window { Width = 240, Height = 160, Title = "模态" };
+            var enabledDuringShow = true;
+
+            dialog.Loaded += (s, e) => Dispatcher.CurrentDispatcher.BeginInvoke(
+                new Action(() =>
+                {
+                    enabledDuringShow = panel.IsEnabled;
+                    dialog.Close();
+                }),
+                DispatcherPriority.Background);
+
+            DialogHost.Show(dialog, panel);
+
+            Check("弹窗期间面板被禁用", false, enabledDuringShow, ref failed);
+            Check("关掉后恢复可用", true, panel.IsEnabled, ref failed);
+
+            popup.IsOpen = false;
+            host.Close();
+            Pump();
         }
 
         /// <summary>搭一个宿主窗口 + Popup + 面板，开一个对话框，检查层级。</summary>
