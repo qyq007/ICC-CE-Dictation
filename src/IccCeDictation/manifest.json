@@ -1,7 +1,7 @@
 {
   "Id": "com.iccce.dictation",
   "Name": "听写助手",
-  "Version": "1.4.4",
+  "Version": "1.4.5",
   "Description": "语文 / 英语听写：词库源（官方快速访问/慢速访问源只读、可自建源）、词库按目录分级、大屏准备与跟读（缩放/全屏/置顶）、源管理/选词库嵌在面板内不被主界面挡住、本地语音合成、随机顺序、拼读、docx / txt 导入、结束后按顺序导出 txt（附词库 json 来源）",
   "Author": "ICC-CE Dictation",
   "EntranceAssembly": "IccCeDictation.dll",

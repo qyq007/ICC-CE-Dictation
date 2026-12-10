@@ -101,6 +101,63 @@ namespace IccCeDictation.Views
             return combo;
         }
 
+        /// <summary>
+        /// 统一的输入框。
+        ///
+        /// 两个坑都在这里处理掉：
+        /// 1. 宿主有可能在 Application.Resources 里给 TextBox 定义了隐式样式（白板要自己的输入观感），
+        ///    那套样式多半改了 Padding / 行高，插件里的输入框跟着走，光标位置就对不上字了。
+        ///    显式挂一个空 Style 可以隔掉隐式样式，控件回到系统默认模板。
+        /// 2. WPF 的 TextBox 默认 VerticalContentAlignment = Top，固定高度时文字贴顶、
+        ///    占位文字却是居中的，看着就是「光标位置错了」。这里统一改成居中。
+        /// </summary>
+        public static TextBox Input(double fontSize = 12.5)
+        {
+            var box = new TextBox
+            {
+                // 空的显式样式：不继承宿主在 Application 级挂的隐式 TextBox 样式
+                Style = new Style(typeof(TextBox)),
+                FontFamily = UiFont,
+                FontSize = fontSize,
+                Foreground = TextBrush,
+                CaretBrush = TextBrush,
+                Background = Brushes.White,
+                BorderBrush = BorderBrush,
+                BorderThickness = new Thickness(1),
+                Padding = new Thickness(9, 6, 9, 6),
+                MinHeight = 32,
+                VerticalContentAlignment = VerticalAlignment.Center,
+                HorizontalContentAlignment = HorizontalAlignment.Left,
+                VerticalAlignment = VerticalAlignment.Center,
+                SnapsToDevicePixels = true,
+                UseLayoutRounding = true
+            };
+
+            // 高 DPI 下按显示度量排版，字宽与光标位置才对得上
+            TextOptions.SetTextFormattingMode(box, TextFormattingMode.Display);
+            return box;
+        }
+
+        /// <summary>给输入框套一层带占位文字的容器（WPF 没有内置 placeholder）。</summary>
+        public static Grid Placeholder(TextBox box, string text)
+        {
+            var host = new Grid();
+            host.Children.Add(box);
+
+            var hint = Label(text, box.FontSize, Faint);
+            hint.Margin = new Thickness(box.Padding.Left + box.BorderThickness.Left, 0, 0, 0);
+            hint.IsHitTestVisible = false;
+            hint.Visibility = (box.Text ?? "").Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+            host.Children.Add(hint);
+
+            box.TextChanged += (s, e) =>
+                hint.Visibility = (box.Text ?? "").Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+
+            // 占位文字不吃鼠标，点击直接落到输入框上
+            hint.IsHitTestVisible = false;
+            return host;
+        }
+
         public static Border CardBox(UIElement child, double height)
         {
             return new Border

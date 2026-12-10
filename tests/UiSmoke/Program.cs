@@ -53,6 +53,9 @@ namespace UiSmoke
             // 打开面板不能自己出声（旧版在这里会自动试读一个词）
             CheckNoAutoPlay(settings);
 
+            // 输入框的光标/占位文字位置
+            CheckInputCaret();
+
             // 1) 初始态
             RenderPanel(settings, speech, Path.Combine(outDir, "panel-1-initial.png"), null, null);
 
@@ -490,6 +493,44 @@ namespace UiSmoke
                 manager.Finished += (s, ok) => managerResult = ok;
                 manager.Finish();
                 Check("内嵌模式源管理关闭回传 false", false, managerResult);
+
+                // 「添加源」：编辑表单是列表页之后的第二页，不能把高度撑爆、把按钮顶出面板
+                var addManager = new SourceManagerWindow(settings);
+                addManager.Embed();
+
+                var addHost = new Border
+                {
+                    Width = 464,
+                    Height = 520,
+                    Background = Brushes.White,
+                    Child = addManager.DetachContent()
+                };
+
+                addHost.Measure(new Size(464, 520));
+                addHost.Arrange(new Rect(0, 0, 464, 520));
+                addHost.UpdateLayout();
+
+                Invoke(addManager, "BeginAdd");
+                addHost.UpdateLayout();
+
+                var editPage = GetField(addManager, "_editPage") as FrameworkElement;
+                var listPage = GetField(addManager, "_listPage") as FrameworkElement;
+
+                Check("点「添加源」切到编辑表单", true, editPage != null && editPage.Visibility == Visibility.Visible);
+                Check("列表页同时收起（高度不叠加）", true, listPage != null && listPage.Visibility == Visibility.Collapsed);
+
+                var saveButton = FindButton(addHost, "保存");
+                Check("「保存」按钮找得到", true, saveButton != null);
+
+                if (saveButton != null)
+                {
+                    var topLeft = saveButton.TranslatePoint(new Point(0, 0), addHost);
+                    bool inView = topLeft.Y >= 0 && topLeft.Y + saveButton.ActualHeight <= addHost.ActualHeight + 0.5;
+                    Check("「保存」按钮在可视区内", true, inView);
+                    Console.WriteLine("    保存按钮 y = " + topLeft.Y.ToString("0") + "，抽屉高 " + addHost.ActualHeight.ToString("0"));
+                }
+
+                RenderElement(addHost, 464, 520, Path.Combine(outDir, "panel-8-add-source.png"));
             }
             catch (Exception ex)
             {
@@ -513,9 +554,94 @@ namespace UiSmoke
             Console.WriteLine("  已输出 " + Path.GetFileName(path) + "  " + width + "x" + height);
         }
 
-        /// <summary>在可视树里找第一个 T 类型子元素。</summary>
-        private static T FindDescendant<T>(DependencyObject root) where T : DependencyObject
+        /// <summary>按文字找插件自绘的胶囊按钮（PillButton 是 Border + TextBlock）。</summary>
+        private static FrameworkElement FindButton(DependencyObject root, string text)
         {
+            if (root == null) return null;
+
+            int count = VisualTreeHelper.GetChildrenCount(root);
+            for (int i = 0; i < count; i++)
+            {
+                var child = VisualTreeHelper.GetChild(root, i);
+
+                if (child.GetType().Name == "PillButton")
+                {
+                    var prop = child.GetType().GetProperty("Text");
+                    if (prop != null && Equals(prop.GetValue(child, null), text))
+                        return child as FrameworkElement;
+                }
+
+                var nested = FindButton(child, text);
+                if (nested != null) return nested;
+            }
+
+            return null;
+        }
+
+        /// <summary>
+        /// 输入框：文字必须在自己框里垂直居中，光标才会和字对得上。
+        /// 宿主可能给 TextBox 挂了隐式样式（改 Padding / 字号），插件里要靠显式样式隔开。
+        /// </summary>
+        private static void CheckInputCaret()
+        {
+            Console.WriteLine("-- 输入框：光标与文字对齐 --");
+
+            try
+            {
+                var kit = typeof(DictationPanel).Assembly.GetType("IccCeDictation.Views.UiKit", true);
+                var factory = kit.GetMethod("Input", BindingFlags.Public | BindingFlags.Static);
+                if (factory == null)
+                {
+                    Console.WriteLine("  [warn] 找不到 UiKit.Input");
+                    return;
+                }
+
+                var box = (TextBox)factory.Invoke(null, new object[] { 12.5 });
+                box.Text = "人教版八年级 Unit 1";
+                box.Width = 240;
+
+                box.Measure(new Size(240, 200));
+                box.Arrange(new Rect(0, 0, 240, box.DesiredSize.Height));
+                box.UpdateLayout();
+
+                Check("输入框高度不小于 32", true, box.ActualHeight >= 31.5);
+                Check("文字垂直居中", VerticalAlignment.Center, box.VerticalContentAlignment);
+                Check("不继承宿主的隐式样式（显式空样式）", true,
+                    box.Style != null && box.Style.BasedOn == null);
+
+                var caret = box.GetRectFromCharacterIndex(3);
+                bool inside = caret.Top >= 3 && caret.Bottom <= box.ActualHeight - 3;
+
+                Check("光标（字符矩形）落在框内中间", true, inside);
+                Console.WriteLine("    字符矩形 y = " + caret.Top.ToString("0.0") + " ~ " + caret.Bottom.ToString("0.0")
+                    + "，框高 " + box.ActualHeight.ToString("0.0"));
+
+                // 再来一个空的：占位提示不能把文本顶偏
+                var empty = (TextBox)factory.Invoke(null, new object[] { 12.5 });
+                var placeholder = kit.GetMethod("Placeholder", BindingFlags.Public | BindingFlags.Static);
+                var host = placeholder == null ? null : placeholder.Invoke(null, new object[] { empty, "搜索词库或目录…" }) as FrameworkElement;
+
+                if (host != null)
+                {
+                    host.Width = 240;
+                    host.Measure(new Size(240, 200));
+                    host.Arrange(new Rect(0, 0, 240, empty.ActualHeight));
+                    host.UpdateLayout();
+
+                    var hint = FindDescendant<TextBlock>(host);
+                    Check("占位文字与输入文字同一高度", true,
+                        hint != null && Math.Abs(hint.TranslatePoint(new Point(0, 0), host).Y
+                            + hint.ActualHeight / 2 - host.ActualHeight / 2) < 3.5);
+                }
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine("  [warn] 输入框用例失败：" + (ex.InnerException ?? ex).Message);
+            }
+        }
+
+        /// <summary>在可视树里找第一个 T 类型子元素。</summary>
+        private static T FindDescendant<T>(DependencyObject root) where T : DependencyObject        {
             if (root == null) return null;
 
             int count = VisualTreeHelper.GetChildrenCount(root);

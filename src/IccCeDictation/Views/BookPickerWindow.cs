@@ -18,7 +18,7 @@ namespace IccCeDictation.Views
         private readonly BookRef _current;
 
         private readonly TreeView _tree = new TreeView();
-        private readonly TextBox _filter = new TextBox();
+        private TextBox _filter;
         private readonly TextBlock _hint = new TextBlock();
         private readonly TextBlock _title = new TextBlock();
         private readonly PillButton _btnOpen;
@@ -85,22 +85,12 @@ namespace IccCeDictation.Views
             intro.Margin = new Thickness(0, 6, 0, 10);
             header.Children.Add(intro);
 
-            _filter.Height = 28;
-            _filter.FontSize = 12.5;
-            _filter.FontFamily = UiKit.UiFont;
-            _filter.Padding = new Thickness(7, 0, 7, 0);
-            _filter.BorderBrush = UiKit.BorderBrush;
+            _filter = UiKit.Input();
             _filter.TextChanged += (s, e) => BuildTree();
 
-            // 搜索框的占位文字（WPF 没有内置 placeholder，用一层不吃鼠标的 TextBlock 顶着）
-            var filterHost = new Grid { Margin = new Thickness(0, 0, 0, 10) };
-            var placeholder = UiKit.Label("搜索词库或目录…", 12.5, UiKit.Faint);
-            placeholder.Margin = new Thickness(9, 0, 0, 0);
-            placeholder.IsHitTestVisible = false;
-            filterHost.Children.Add(_filter);
-            filterHost.Children.Add(placeholder);
-            _filter.TextChanged += (s, e) =>
-                placeholder.Visibility = _filter.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+            // 搜索框的占位文字（WPF 没有内置 placeholder）
+            var filterHost = UiKit.Placeholder(_filter, "搜索词库或目录…");
+            filterHost.Margin = new Thickness(0, 0, 0, 10);
             header.Children.Add(filterHost);
 
             DockPanel.SetDock(header, Dock.Top);

@@ -24,7 +24,7 @@
 
     <AssemblyName>IccCeDictation</AssemblyName>
     <RootNamespace>IccCeDictation</RootNamespace>
-    <Version>1.4.4</Version>
+    <Version>1.4.5</Version>
 
     <!-- 插件包只允许 manifest.json + 入口 dll + deps.json，
          所以这里不启用 SDK 自带的 CreateIcpx（它会整目录打包），
