@@ -3,6 +3,7 @@ using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Interop;
 using System.Windows.Media;
+using System.Windows.Threading;
 
 namespace IccCeDictation.Views
 {
@@ -13,9 +14,9 @@ namespace IccCeDictation.Views
     /// 来回拉锯，屏幕上就是两个窗口一闪一闪地抢。这里换成三条静态规则：
     ///
     ///   1. 窗口的 Owner 直接设成面板所在的顶层 HWND（WindowInteropHelper 允许传 HWND）；
-    ///   2. 窗口只在创建时进一次置顶层（Topmost），之后不再周期性重排；
-    ///   3. 短弹窗打开期间把宿主主窗口 EnableWindow 关掉——宿主既点不到也激活不了，
-    ///      自然就不会跑到对话框上面去（这就是标准模态窗口的做法）。
+    ///   2. 窗口只在创建时进一次置顶层（Topmost），之后不做周期性重排；
+    ///   3. 短弹窗打开期间把宿主主窗口从置顶层降下来（并禁用），关掉后恢复——
+    ///      宿主白板窗口（PPT 模式）本来就在置顶层，它才是会压住弹窗的那个。
     ///
     /// 大屏这类要开一整节课的窗口不走第 3 条（不能让老师整节课都用不了主界面），
     /// 只保留「置顶」开关 + 被别的窗口激活后提回来一次。
@@ -23,15 +24,21 @@ namespace IccCeDictation.Views
     internal static class DialogHost
     {
         private static readonly IntPtr HwndTopmost = new IntPtr(-1);
+        private static readonly IntPtr HwndNotTopmost = new IntPtr(-2);
         private const uint SwpNoSize = 0x0001;
         private const uint SwpNoMove = 0x0002;
         private const uint SwpNoActivate = 0x0010;
 
+        private const int GwlExStyle = -20;
+        private const int WsExTopmost = 0x00000008;
         private const uint GwOwner = 4;
 
         [DllImport("user32.dll")]
         private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter,
             int x, int y, int cx, int cy, uint flags);
+
+        [DllImport("user32.dll")]
+        private static extern int GetWindowLong(IntPtr hWnd, int nIndex);
 
         [DllImport("user32.dll")]
         private static extern bool EnableWindow(IntPtr hWnd, bool enable);
@@ -44,7 +51,10 @@ namespace IccCeDictation.Views
 
         /// <summary>
         /// 短弹窗（源管理、选择词库、文件框）：模态打开。
-        /// 期间宿主主窗口被禁用，谁也不会跑到对话框上面去，也就不会出现窗口互相抢。
+        ///
+        /// 光「把自己置顶」是压不住主界面的——宿主的白板窗口本身就在置顶层（PPT 模式必须如此），
+        /// 它一被激活就回到置顶带最上面。所以这里反过来：弹窗期间把宿主主窗口临时降成普通层级，
+        /// 关掉再恢复置顶（PPT 模式照常）。层级只由我们这边单向调整，不会两边来回拉锯。
         /// </summary>
         public static bool? Show(Window dialog, FrameworkElement anchor)
         {
@@ -55,6 +65,7 @@ namespace IccCeDictation.Views
             var host = HostHandleOf(anchor);
             var restoreHost = host != IntPtr.Zero && IsWindowEnabled(host);
             var restoreAnchor = anchor != null && anchor.IsEnabled;
+            var guard = new HostTopmostGuard(host);
 
             try
             {
@@ -66,6 +77,7 @@ namespace IccCeDictation.Views
             {
                 if (restoreHost) EnableWindow(host, true);
                 if (restoreAnchor) anchor.IsEnabled = true;
+                guard.Dispose();
             }
         }
 
@@ -94,7 +106,7 @@ namespace IccCeDictation.Views
         /// <summary>
         /// 系统文件选择框（OpenFileDialog 不是 WPF 的 Window，没法直接设 Owner）。
         /// 先开一个 1×1 全透明置顶窗口当它的 Owner，文件框就跟着浮在面板上面；
-        /// 期间同样禁用宿主主窗口，防止主界面被激活后盖上来。
+        /// 期间同样把宿主降到普通层级并禁用，防止主界面被激活后盖上来。
         /// </summary>
         public static bool PickFile(Microsoft.Win32.OpenFileDialog dialog, FrameworkElement anchor)
         {
@@ -103,6 +115,7 @@ namespace IccCeDictation.Views
             var host = HostHandleOf(anchor);
             var restoreHost = host != IntPtr.Zero && IsWindowEnabled(host);
             var restoreAnchor = anchor != null && anchor.IsEnabled;
+            var guard = new HostTopmostGuard(host);
 
             Window proxy = null;
             try
@@ -123,6 +136,7 @@ namespace IccCeDictation.Views
 
                 if (restoreHost) EnableWindow(host, true);
                 if (restoreAnchor) anchor.IsEnabled = true;
+                guard.Dispose();
             }
         }
 
@@ -180,6 +194,13 @@ namespace IccCeDictation.Views
 
             dialog.SourceInitialized += (s, e) => PushToTop(dialog);
             dialog.Activated += (s, e) => PushToTop(dialog);
+
+            if (topmost)
+            {
+                // 上屏后再补一次：宿主可能在弹窗刚建好的一瞬间又把自己抬上去
+                dialog.Loaded += (s, e) => dialog.Dispatcher.BeginInvoke(
+                    new Action(() => PushToTop(dialog)), DispatcherPriority.Background);
+            }
 
             // 大屏这类长窗口：被别的窗口激活后提回来一次。
             // 只做一次补偿、不设定时器，所以不会出现两个窗口来回抢的闪烁。
@@ -304,6 +325,83 @@ namespace IccCeDictation.Views
             catch (Exception)
             {
                 return IntPtr.Zero;
+            }
+        }
+
+        /// <summary>
+        /// 弹窗期间把宿主主窗口从置顶层降下来，关掉后再恢复。
+        ///
+        /// 宿主的白板窗口（PPT 模式尤其）本身就在置顶层：只要它在置顶带里，
+        /// 我们的弹窗再置顶也可能被它重新压下去。把它临时降成普通层级，
+        /// 置顶的弹窗就永远在上面；恢复后 PPT 模式照旧。
+        /// 这里只单向压宿主，不碰弹窗自己，所以不会出现两个窗口来回抢的闪烁。
+        /// </summary>
+        private sealed class HostTopmostGuard : IDisposable
+        {
+            private readonly IntPtr _hwnd;
+            private readonly bool _wasTopmost;
+            private DispatcherTimer _timer;
+            private bool _disposed;
+
+            public HostTopmostGuard(IntPtr hwnd)
+            {
+                _hwnd = hwnd;
+                if (hwnd == IntPtr.Zero) return;
+
+                _wasTopmost = (GetWindowLong(hwnd, GwlExStyle) & WsExTopmost) != 0;
+                if (!_wasTopmost) return;
+
+                Lower();
+
+                // 宿主在 PPT 模式里可能自己再置顶一次，那就在弹窗还开着的时候再降一次
+                _timer = new DispatcherTimer(DispatcherPriority.Background)
+                {
+                    Interval = TimeSpan.FromMilliseconds(900)
+                };
+
+                _timer.Tick += (s, e) =>
+                {
+                    if (_disposed) { _timer.Stop(); return; }
+                    if ((GetWindowLong(_hwnd, GwlExStyle) & WsExTopmost) != 0) Lower();
+                };
+
+                _timer.Start();
+            }
+
+            public void Dispose()
+            {
+                if (_disposed) return;
+                _disposed = true;
+
+                if (_timer != null)
+                {
+                    _timer.Stop();
+                    _timer = null;
+                }
+
+                if (!_wasTopmost) return;
+
+                // 恢复原来的层级：PPT 模式要靠这个置顶去盖住放映窗口
+                try
+                {
+                    SetWindowPos(_hwnd, HwndTopmost, 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpNoActivate);
+                }
+                catch (Exception)
+                {
+                    // 宿主已经退出，忽略
+                }
+            }
+
+            private void Lower()
+            {
+                try
+                {
+                    SetWindowPos(_hwnd, HwndNotTopmost, 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpNoActivate);
+                }
+                catch (Exception)
+                {
+                    // 窗口正在销毁，忽略
+                }
             }
         }
     }

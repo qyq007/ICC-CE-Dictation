@@ -62,10 +62,10 @@ namespace DialogSmoke
             return failed;
         }
 
-        /// <summary>ShowDialog 期间面板要禁用（Popup 里的控件 WPF 自己管不到），关掉后恢复。</summary>
+        /// <summary>ShowDialog 期间面板要禁用、宿主主窗口要降层级，关掉后都恢复。</summary>
         private static void RunModalScene(ref int failed)
         {
-            var host = new Window { Width = 420, Height = 320, Left = 160, Top = 160 };
+            var host = new Window { Width = 420, Height = 320, Left = 160, Top = 160, Topmost = true };
             var panel = new Border { Width = 300, Height = 200, Background = Brushes.White };
             var popup = new Popup
             {
@@ -83,6 +83,7 @@ namespace DialogSmoke
             var dialog = new Window { Width = 240, Height = 160, Title = "模态" };
             var enabledDuringShow = true;
             var hostEnabledDuringShow = true;
+            var hostTopmostDuringShow = true;
 
             // 让 HostHandleOf 能认准宿主主窗口
             Application.Current.MainWindow = host;
@@ -93,6 +94,7 @@ namespace DialogSmoke
                 {
                     enabledDuringShow = panel.IsEnabled;
                     hostEnabledDuringShow = IsWindowEnabled(hostHwnd);
+                    hostTopmostDuringShow = (GetWindowLong(hostHwnd, GwlExStyle) & WsExTopmost) != 0;
                     dialog.Close();
                 }),
                 DispatcherPriority.Background);
@@ -100,10 +102,14 @@ namespace DialogSmoke
             DialogHost.Show(dialog, panel);
 
             Check("弹窗期间面板被禁用", false, enabledDuringShow, ref failed);
-            // 宿主主窗口被禁用，点不到、也不会被激活后盖到对话框上面（不再需要抢 Z 序）
+            // 宿主主窗口被禁用，点不到、也不会被激活后盖到对话框上面
             Check("弹窗期间宿主主窗口被禁用", false, hostEnabledDuringShow, ref failed);
+            // 关键：宿主在置顶层就会被主界面压住，弹窗期间必须降到普通层级
+            Check("弹窗期间宿主被降层级（不再是置顶）", false, hostTopmostDuringShow, ref failed);
             Check("关掉后面板恢复可用", true, panel.IsEnabled, ref failed);
             Check("关掉后宿主恢复可用", true, IsWindowEnabled(hostHwnd), ref failed);
+            Check("关掉后宿主恢复置顶（PPT 模式正常）", true,
+                (GetWindowLong(hostHwnd, GwlExStyle) & WsExTopmost) != 0, ref failed);
 
             popup.IsOpen = false;
             host.Close();
