@@ -44,6 +44,7 @@ namespace IccCeDictation.Views
         private PillButton _btnFollow;
         private PillButton _btnPlay;
         private PillButton _btnFull;
+        private PillButton _btnTopmost;
         private ComboBox _cmbRepeat;
         private ComboBox _cmbInterval;
         private CheckBox _chkTranslation;
@@ -91,6 +92,8 @@ namespace IccCeDictation.Views
             MinHeight = 460;
             WindowStartupLocation = WindowStartupLocation.CenterScreen;
             Background = Brushes.White;
+            // 默认置顶：宿主主界面 / 听写面板都可能比普通窗口更靠前，不置顶就会被挡住
+            Topmost = _settings.BigScreenTopmost;
             FontFamily = UiKit.UiFont;
             SnapsToDevicePixels = true;
 
@@ -184,11 +187,15 @@ namespace IccCeDictation.Views
             wrap.Children.Add(_zoomText);
             wrap.Children.Add(new PillButton("+", () => ChangeZoom(0.1), PillStyle.Default, 13));
 
+            _btnTopmost = new PillButton("置顶", ToggleTopmost, PillStyle.Toggle, 12.5);
+            _btnTopmost.SetActive(_settings.BigScreenTopmost);
+            _btnTopmost.Margin = new Thickness(4, 0, 0, 0);
+            wrap.Children.Add(_btnTopmost);
+
             _btnFull = new PillButton("全屏", ToggleFullscreen, PillStyle.Default, 12.5);
             _btnFull.Margin = new Thickness(8, 0, 6, 0);
             wrap.Children.Add(_btnFull);
             wrap.Children.Add(new PillButton("关闭", Close, PillStyle.Default, 12.5));
-
             return new Border
             {
                 Background = UiKit.Hex("#F8FAFD"),
@@ -719,6 +726,20 @@ namespace IccCeDictation.Views
         #endregion
 
         #region 缩放与全屏
+
+        /// <summary>置顶开关：置顶时不会被主界面压住；讲课时要切到别的软件可以关掉。</summary>
+        private void ToggleTopmost()
+        {
+            var on = !Topmost;
+            Topmost = on;
+            _settings.BigScreenTopmost = on;
+            WordBookStore.SaveSettings(_settings);
+
+            if (_btnTopmost != null) _btnTopmost.SetActive(on);
+            if (on) DialogHost.Reassert(this);
+
+            SetStatus(on ? "已置顶：不会被主界面挡住" : "已取消置顶：切到别的窗口时大屏可能被盖住");
+        }
 
         private void ChangeZoom(double delta)
         {

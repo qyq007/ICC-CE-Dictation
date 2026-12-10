@@ -922,6 +922,29 @@ namespace ParserTests
             Check("释义与备注用空格连", "2. anywhere\t任何地方 adv.", lines[3]);
             Check("没有释义时不加制表符", "3. 静谧", lines[4]);
 
+            // 抬头带上 json 来源，换台电脑也能找回同一个词库
+            var withSource = DictationExporter.BuildText(items, "八年级英语 Unit 1", time,
+                "https://qiyiqi.gt.tc/projects/Dictation-wordbank/wordbanks/english/人教版/八年级/unit1.json",
+                "https://qiyiqi.gt.tc/projects/Dictation-wordbank/wordbank/index.json");
+            var sourceLines = withSource.Replace("\r\n", "\n").Split('\n');
+
+            Check("第三行是 json 来源", true,
+                sourceLines[1] == "# 来源：https://qiyiqi.gt.tc/projects/Dictation-wordbank/wordbanks/english/人教版/八年级/unit1.json");
+            Check("第四行是词库源索引", true, sourceLines[2].StartsWith("# 索引：") && sourceLines[2].Contains("wordbank/index.json"));
+            Check("来源之后才是时间行", true, sourceLines[3].Contains("2026-12-09 23:40"));
+            Check("词条仍然从第 5 行开始", "1. apple\t苹果", sourceLines[4]);
+
+            // 本地词库只有来源（绝对路径），没有索引
+            var localOnly = DictationExporter.BuildText(items, "本地", time, @"D:\词库\english.json", null);
+            var localLines = localOnly.Replace("\r\n", "\n").Split('\n');
+            Check("本地词库也写来源", "# 来源：D:\\词库\\english.json", localLines[1]);
+            Check("没有索引就不写索引行", true, localLines[2].Contains("2026-12-09 23:40"));
+
+            // 来源与索引是同一个地址时只写一次
+            var sameUrl = DictationExporter.BuildText(items, "x", time, "https://a/b.json", "https://a/b.json");
+            Check("来源与索引重复时只写一行", 1, CountOf(sameUrl, "# 来源：") + CountOf(sameUrl, "# 索引："));
+            Check("没有任何来源时不写来源行", true, !text.Contains("# 来源：") && !text.Contains("# 索引："));
+
             Check("文件名带词库名", true,
                 DictationExporter.BuildFileName("八年级英语 Unit 1", time).StartsWith("听写-八年级英语 Unit 1-20261209-234000"));
             Check("文件名后缀 txt", true, DictationExporter.BuildFileName("x", time).EndsWith(".txt"));
@@ -960,6 +983,22 @@ namespace ParserTests
         {
             Console.WriteLine();
             Console.WriteLine("== " + name + " ==");
+        }
+
+        /// <summary>某段文字里出现几次（不区分大小写）。</summary>
+        private static int CountOf(string text, string token)
+        {
+            if (string.IsNullOrEmpty(text) || string.IsNullOrEmpty(token)) return 0;
+
+            var count = 0;
+            var index = 0;
+            while ((index = text.IndexOf(token, index, StringComparison.OrdinalIgnoreCase)) >= 0)
+            {
+                count++;
+                index += token.Length;
+            }
+
+            return count;
         }
 
         private static void Check(string title, object expected, object actual)

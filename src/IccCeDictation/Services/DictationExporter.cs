@@ -15,9 +15,14 @@ namespace IccCeDictation.Services
     /// 格式（一行一个词，制表符分隔，方便直接贴进 Excel）：
     ///
     ///   # 八年级英语 Unit 1
+    ///   # 来源：https://qiyiqi.gt.tc/projects/Dictation-wordbank/wordbanks/english/人教版/八年级/unit1.json
+    ///   # 索引：https://qiyiqi.gt.tc/projects/Dictation-wordbank/wordbank/index.json
     ///   # 2026-12-09 23:40 · 共 22 条 · 顺序同听写
     ///   1. apple	苹果
     ///   2. anywhere	任何地方
+    ///
+    /// 「来源」是本次用的词库 json（远程链接或本地绝对路径），「索引」是它所属的词库源，
+    /// 有了这两行，换台电脑也能照着地址找回同一个词库。
     /// </summary>
     public static class DictationExporter
     {
@@ -25,13 +30,24 @@ namespace IccCeDictation.Services
         public static string ExportsFolder => Path.Combine(WordBookStore.Root, "exports");
 
         /// <summary>按顺序拼出导出内容（不写文件，便于自测）。</summary>
-        public static string BuildText(IList<WordEntry> entries, string bookName, DateTime time)
+        /// <param name="bookSource">本次用的词库 json 地址（远程链接或本地绝对路径），可为空。</param>
+        /// <param name="indexSource">词库源索引地址，可为空。</param>
+        public static string BuildText(IList<WordEntry> entries, string bookName, DateTime time,
+            string bookSource = null, string indexSource = null)
         {
             var list = entries ?? new List<WordEntry>();
             var name = string.IsNullOrWhiteSpace(bookName) ? "听写" : bookName.Trim();
 
             var builder = new StringBuilder();
             builder.Append("# ").Append(name).AppendLine();
+
+            var book = Clean(bookSource);
+            if (book.Length > 0) builder.Append("# 来源：").Append(book).AppendLine();
+
+            var index = Clean(indexSource);
+            if (index.Length > 0 && !string.Equals(index, book, StringComparison.OrdinalIgnoreCase))
+                builder.Append("# 索引：").Append(index).AppendLine();
+
             builder.Append("# ").Append(time.ToString("yyyy-MM-dd HH:mm"))
                 .Append(" · 共 ").Append(list.Count).AppendLine(" 条 · 顺序同听写");
 
@@ -50,7 +66,8 @@ namespace IccCeDictation.Services
         }
 
         /// <summary>导出到 exports 目录，返回文件完整路径。</summary>
-        public static string Export(IList<WordEntry> entries, string bookName)
+        public static string Export(IList<WordEntry> entries, string bookName,
+            string bookSource = null, string indexSource = null)
         {
             var time = DateTime.Now;
             Directory.CreateDirectory(ExportsFolder);
@@ -60,7 +77,7 @@ namespace IccCeDictation.Services
             if (File.Exists(path)) path = Path.Combine(ExportsFolder, BuildFileName(bookName, time, 2));
 
             // 带 BOM：老师多半会用记事本或 Excel 打开，BOM 能让 Excel 正确认出 UTF-8 中文
-            File.WriteAllText(path, BuildText(entries, bookName, time), new UTF8Encoding(true));
+            File.WriteAllText(path, BuildText(entries, bookName, time, bookSource, indexSource), new UTF8Encoding(true));
             return path;
         }
 
@@ -71,6 +88,15 @@ namespace IccCeDictation.Services
             var stamp = time.ToString("yyyyMMdd-HHmmss");
             var suffix = attempt > 1 ? "-" + attempt : "";
             return "听写-" + name + "-" + stamp + suffix + ".txt";
+        }
+
+        /// <summary>抬头里的地址：去掉首尾空白与换行，避免一行被撑断。</summary>
+        private static string Clean(string value)
+        {
+            if (string.IsNullOrWhiteSpace(value)) return "";
+
+            var text = value.Trim();
+            return text.Replace('\r', ' ').Replace('\n', ' ').Trim();
         }
 
         /// <summary>释义 + 备注，两者都空时返回空串。</summary>

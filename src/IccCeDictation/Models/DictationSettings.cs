@@ -87,6 +87,9 @@ namespace IccCeDictation.Models
         /// <summary>大屏窗口上次用的模式：prepare / follow。</summary>
         public string BigScreenMode { get; set; } = BigScreenModes.Follow;
 
+        /// <summary>大屏窗口置顶：默认开，免得被主界面压住；讲课时要切到别的应用可以关掉。</summary>
+        public bool BigScreenTopmost { get; set; } = true;
+
         /// <summary>跟读模式：每个词朗读遍数。</summary>
         public int FollowRepeatCount { get; set; } = 1;
 

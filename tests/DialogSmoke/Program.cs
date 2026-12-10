@@ -147,8 +147,9 @@ namespace DialogSmoke
             Pump();
 
             Check("对话框的 Win32 Owner 就是 Popup", popupHwnd, GetWindow(dialogHwnd, GwOwner), ref failed);
-            Check("置顶状态跟着宿主走", (GetWindowLong(popupHwnd, GwlExStyle) & WsExTopmost) != 0,
-                dialog.Topmost, ref failed);
+            // 宿主主界面 / 浮层随时可能把自己提到最上，所以对话框无条件进置顶层，
+            // 不管宿主这块是不是置顶窗口（以前只在宿主置顶时才置顶，结果就是被压住）
+            Check("对话框始终置顶", true, dialog.Topmost, ref failed);
             Check("Z 序上盖住 Popup", true, IsAbove(dialogHwnd, popupHwnd), ref failed);
 
             dialog.Close();

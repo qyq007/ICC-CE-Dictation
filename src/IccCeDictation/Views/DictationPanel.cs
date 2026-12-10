@@ -1021,7 +1021,7 @@ namespace IccCeDictation.Views
                 CheckFileExists = true
             };
 
-            if (dialog.ShowDialog() != true) return;
+            if (!DialogHost.PickFile(dialog, this)) return;
 
             try
             {
@@ -1111,7 +1111,8 @@ namespace IccCeDictation.Views
             StopPlayback();
 
             var window = new BigScreenWindow(_engine, _settings, _speech);
-            DialogHost.Show(window, this);
+            // 大屏自己带「置顶」开关，这里按开关的当前值决定要不要强制盖在最上面
+            DialogHost.Show(window, this, _settings.BigScreenTopmost);
 
             // 大屏里可能翻过词、也可能在跟读模式里读完了
             _completed = false;
@@ -1154,7 +1155,8 @@ namespace IccCeDictation.Views
         {
             try
             {
-                var path = DictationExporter.Export(_engine.PlayedEntries(), CurrentBookName());
+                var path = DictationExporter.Export(_engine.PlayedEntries(), CurrentBookName(),
+                    CurrentBookSourcePath(), CurrentIndexSourcePath());
                 _lastExportPath = path;
                 return path;
             }
@@ -1163,6 +1165,33 @@ namespace IccCeDictation.Views
                 Status("导出失败：" + ex.Message, true);
                 return null;
             }
+        }
+
+        /// <summary>导出抬头用：这个词库的 json 到底从哪儿来的（远程链接或本地绝对路径）。</summary>
+        private string CurrentBookSourcePath()
+        {
+            if (_currentBookRef != null)
+            {
+                if (!string.IsNullOrWhiteSpace(_currentBookRef.ResolvedUrl)) return _currentBookRef.ResolvedUrl.Trim();
+                if (!string.IsNullOrWhiteSpace(_currentBookRef.Url)) return _currentBookRef.Url.Trim();
+            }
+
+            // 本地词库：配置里存的是相对路径，导出时给出绝对路径更好找
+            var subject = _settings.GetActiveSubject();
+            var path = WordBookStore.ResolvePath(subject.SourcePath);
+            if (!string.IsNullOrWhiteSpace(path)) return path;
+
+            return string.IsNullOrWhiteSpace(subject.SourcePath) ? null : subject.SourcePath;
+        }
+
+        /// <summary>导出抬头用：词库源索引（index.json）的地址，本地词库没有。</summary>
+        private string CurrentIndexSourcePath()
+        {
+            var source = _currentSource;
+            if (source == null) return null;
+            if (source.IsOfficial && OfficialSources.IsPlaceholder(source.Url)) return null;
+
+            return string.IsNullOrWhiteSpace(source.Url) ? null : source.Url.Trim();
         }
 
         /// <summary>导出文件名用：优先词库名，其次词库路径，最后是学科名。</summary>
@@ -1184,7 +1213,7 @@ namespace IccCeDictation.Views
                 CheckFileExists = true
             };
 
-            if (dialog.ShowDialog() != true) return;
+            if (!DialogHost.PickFile(dialog, this)) return;
 
             var existing = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var item in _items)
