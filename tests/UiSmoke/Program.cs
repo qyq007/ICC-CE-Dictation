@@ -90,6 +90,9 @@ namespace UiSmoke
             // 7) 选词库的目录树
             RenderBookPicker(Path.Combine(outDir, "book-picker.png"));
 
+            // 7.5) 源管理 / 选词库改成面板内抽屉：不再新开窗口，宿主压不到
+            TestSheetRouting(settings, speech, outDir);
+
             // 8) 大屏：跟读 / 准备两种模式
             RenderBigScreen(settings, speech, outDir);
 
@@ -397,6 +400,135 @@ namespace UiSmoke
                 Console.WriteLine("  [warn] 调用 " + method + " 失败：" + (ex.InnerException ?? ex).Message);
                 return null;
             }
+        }
+
+        /// <summary>
+        /// 源管理 / 选词库现在是面板内的抽屉（PanelSheet），不是顶层窗口。
+        /// 这条用例确认：点按钮后抽屉在面板里展开、内容是那一块界面、关掉能收起，
+        /// 以及内嵌模式的「完成」事件能把选择结果带回来。
+        /// </summary>
+        private static void TestSheetRouting(DictationSettings settings, SpeechService speech, string outDir)
+        {
+            try
+            {
+                var panel = new DictationPanel(settings, speech);
+                var host = new Border { Width = 496, Child = panel, Background = Brushes.White };
+
+                host.Measure(new Size(496, 620));
+                host.Arrange(new Rect(0, 0, 496, 620));
+                host.UpdateLayout();
+
+                var sheet = GetField(panel, "_sheet") as PanelSheet;
+                Check("面板里有内嵌抽屉", true, sheet != null);
+                if (sheet == null) return;
+
+                Invoke(panel, "ManageSources");
+                host.UpdateLayout();
+
+                Check("源管理在面板内打开", true, sheet.IsOpen);
+                Check("抽屉里是源管理界面", true, FindDescendant<ListBox>(sheet) != null);
+                Check("面板没有被禁用（同窗口不需要模态）", true, panel.IsEnabled);
+
+                RenderElement(host, 496, 620, Path.Combine(outDir, "panel-6-sources.png"));
+
+                sheet.Close();
+                Check("源管理关闭后抽屉收起", false, sheet.IsOpen);
+
+                // 往面板里塞几本词库，再点「当前词库」
+                var books = new List<BookRef>
+                {
+                    new BookRef { Id = "人教版/八年级/unit1", Name = "八年级英语 Unit 1", Group = "人教版/八年级", Count = 22, Subject = "english" },
+                    new BookRef { Id = "人教版/八年级/unit2", Name = "八年级英语 Unit 2", Group = "人教版/八年级", Count = 8, Subject = "english" },
+                    new BookRef { Id = "人教版/七年级/unit1", Name = "七年级英语 Unit 1", Group = "人教版/七年级", Count = 12, Subject = "english" }
+                };
+
+                var bookRefs = GetField(panel, "_bookRefs") as List<BookRef>;
+                if (bookRefs != null)
+                {
+                    bookRefs.Clear();
+                    bookRefs.AddRange(books);
+                }
+
+                Invoke(panel, "ChooseBook");
+                host.UpdateLayout();
+
+                Check("选词库在面板内打开", true, sheet.IsOpen);
+                Check("抽屉里是目录树", true, FindDescendant<TreeView>(sheet) != null);
+
+                RenderElement(host, 496, 620, Path.Combine(outDir, "panel-7-book-picker.png"));
+
+                sheet.Close();
+                Check("选词库关闭后抽屉收起", false, sheet.IsOpen);
+
+                // 内嵌模式的结果回传：选中 → true，取消 → false
+                var picker = new BookPickerWindow(books, books[1]);
+                picker.Embed();
+
+                bool? result = null;
+                picker.Finished += (s, ok) => result = ok;
+
+                var content = picker.DetachContent();
+                var box = new Border { Width = 464, Child = content };
+                box.Measure(new Size(464, 520));
+                box.Arrange(new Rect(0, 0, 464, 520));
+                box.UpdateLayout();
+
+                Invoke(picker, "Accept");
+                Check("内嵌模式选中后回传 true", true, result);
+                Check("内嵌模式带回选中的词库", books[1], picker.Selected);
+
+                var cancelled = new BookPickerWindow(books, books[0]);
+                cancelled.Embed();
+                bool? cancelledResult = null;
+                cancelled.Finished += (s, ok) => cancelledResult = ok;
+                cancelled.Finish(false);
+                Check("内嵌模式取消回传 false", false, cancelledResult);
+
+                var manager = new SourceManagerWindow(settings);
+                manager.Embed();
+                bool? managerResult = null;
+                manager.Finished += (s, ok) => managerResult = ok;
+                manager.Finish();
+                Check("内嵌模式源管理关闭回传 false", false, managerResult);
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine("  [warn] 抽屉用例失败：" + ex.Message);
+            }
+        }
+
+        /// <summary>把已有控件渲染成 PNG（控件已经量好尺寸时用）。</summary>
+        private static void RenderElement(FrameworkElement element, int width, int height, string path)
+        {
+            element.UpdateLayout();
+
+            var bitmap = new RenderTargetBitmap(width, height, 96, 96, PixelFormats.Pbgra32);
+            bitmap.Render(element);
+
+            var encoder = new PngBitmapEncoder();
+            encoder.Frames.Add(BitmapFrame.Create(bitmap));
+            using (var stream = File.Create(path))
+                encoder.Save(stream);
+
+            Console.WriteLine("  已输出 " + Path.GetFileName(path) + "  " + width + "x" + height);
+        }
+
+        /// <summary>在可视树里找第一个 T 类型子元素。</summary>
+        private static T FindDescendant<T>(DependencyObject root) where T : DependencyObject
+        {
+            if (root == null) return null;
+
+            int count = VisualTreeHelper.GetChildrenCount(root);
+            for (int i = 0; i < count; i++)
+            {
+                var child = VisualTreeHelper.GetChild(root, i);
+                if (child is T match) return match;
+
+                var nested = FindDescendant<T>(child);
+                if (nested != null) return nested;
+            }
+
+            return null;
         }
 
         /// <summary>把源管理窗口的内容渲染成图片（不真正弹窗），同时验证窗口能构造。</summary>

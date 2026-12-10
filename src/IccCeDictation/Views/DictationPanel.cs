@@ -77,6 +77,9 @@ namespace IccCeDictation.Views
 
         private TextBlock _status;
 
+        // 面板内的抽屉（源管理、选词库）
+        private PanelSheet _sheet;
+
         // 运行时状态
         private readonly DispatcherTimer _advanceTimer;
         private CancellationTokenSource _speakCts;
@@ -112,7 +115,16 @@ namespace IccCeDictation.Views
                 Focusable = false,
                 Content = BuildLayout()
             };
-            Content = scroller;
+
+            // 面板内容 + 盖在它上面的抽屉（源管理 / 选词库）。
+            // 抽屉就在面板自己的窗口里，宿主再怎么置顶也压不到它，不存在抢 Z 序。
+            var root = new Grid();
+            root.Children.Add(scroller);
+
+            _sheet = new PanelSheet();
+            root.Children.Add(_sheet);
+
+            Content = root;
 
             BuildSourceCombo();
             ApplySettingsToWidgets();
@@ -378,6 +390,9 @@ namespace IccCeDictation.Views
         private void OnUnloaded(object sender, RoutedEventArgs e)
         {
             StopPlayback();
+
+            // 宿主把面板收起时，抽屉也别留着，下次打开是干净的面板
+            if (_sheet != null) _sheet.Close();
         }
 
         private async Task InitializeAsync()
@@ -959,22 +974,35 @@ namespace IccCeDictation.Views
             _ = LoadSourceAsync(source, false, true);
         }
 
-        /// <summary>点「当前词库」框：弹出目录树，选完直接载入。</summary>
+        /// <summary>点「当前词库」框：面板里展开目录树，选完直接载入。</summary>
         private void ChooseBook()
         {
             if (_bookRefs.Count == 0) return;
 
-            var window = new BookPickerWindow(_bookRefs, _currentBookRef);
+            var picker = new BookPickerWindow(_bookRefs, _currentBookRef);
+            picker.Embed();
 
-            var ok = DialogHost.Show(window, this);
-            if (ok != true || window.Selected == null) return;
-            if (ReferenceEquals(window.Selected, _currentBookRef)) return;
+            picker.Finished += (s, ok) =>
+            {
+                _sheet.Close();
+                if (!ok || picker.Selected == null) return;
 
-            var source = _cmbSource.SelectedItem as WordBookSource;
-            if (source == null || source.Id.Length == 0) return;
+                var source = _cmbSource.SelectedItem as WordBookSource;
+                if (source == null || source.Id.Length == 0) return;
+                if (ReferenceEquals(picker.Selected, _currentBookRef)) return;
 
-            SetCurrentBook(window.Selected);
-            _ = LoadBookAsync(source, window.Selected, false, true);
+                SetCurrentBook(picker.Selected);
+                _ = LoadBookAsync(source, picker.Selected, false, true);
+            };
+
+            var content = picker.DetachContent();
+            _sheet.Show("选择词库", content, () => picker.Finish(false));
+
+            Dispatcher.BeginInvoke(new Action(() =>
+            {
+                try { picker.FocusFilter(); }
+                catch (Exception) { /* 内容还没布局好时忽略 */ }
+            }), DispatcherPriority.Input);
         }
 
         private void RefreshCurrentSource()
@@ -994,10 +1022,22 @@ namespace IccCeDictation.Views
 
         private void ManageSources()
         {
-            var window = new SourceManagerWindow(_settings);
-            DialogHost.Show(window, this);
+            var manager = new SourceManagerWindow(_settings);
+            manager.Embed();
 
-            if (!window.Changed) return;
+            manager.Finished += (s, ok) =>
+            {
+                _sheet.Close();
+                ApplySourceChanges(manager.Changed);
+            };
+
+            _sheet.Show("词库源管理", manager.DetachContent(), () => manager.Finish());
+        }
+
+        /// <summary>源管理关掉之后：刷新源下拉，必要时换一个能用的源重新载词库。</summary>
+        private void ApplySourceChanges(bool changed)
+        {
+            if (!changed) return;
 
             BuildSourceCombo();
 

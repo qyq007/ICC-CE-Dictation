@@ -24,13 +24,49 @@ namespace IccCeDictation.Views
         private readonly TextBox _txtUrl = new TextBox();
         private readonly TextBlock _editorTitle = new TextBlock();
         private readonly TextBlock _hint = new TextBlock();
+        private readonly TextBlock _title = new TextBlock();
         private readonly PillButton _btnEdit;
         private readonly PillButton _btnDelete;
         private readonly PillButton _btnToggle;
 
         private WordBookSource _editing;
+        private WordBookSource _pendingDelete;
 
         public bool Changed { get; private set; }
+
+        /// <summary>内嵌到面板里时置 true：关窗改成发事件，交给 <see cref="PanelSheet"/> 收起。</summary>
+        public bool Embedded { get; private set; }
+
+        /// <summary>结束事件（关闭时触发，参数固定 false）。</summary>
+        public event EventHandler<bool> Finished;
+
+        public void Embed()
+        {
+            Embedded = true;
+            // 抽屉自己已经有标题，内容里的重复标题就藏起来
+            _title.Visibility = Visibility.Collapsed;
+        }
+
+        /// <summary>把界面从窗口里摘下来，交给面板的 <see cref="PanelSheet"/> 托管。</summary>
+        public FrameworkElement DetachContent()
+        {
+            var content = Content as FrameworkElement;
+            Content = null;
+            return content;
+        }
+
+        /// <summary>关闭：内嵌模式发事件，独立窗口模式关窗。</summary>
+        public void Finish()
+        {
+            if (Embedded)
+            {
+                var handler = Finished;
+                if (handler != null) handler(this, false);
+                return;
+            }
+
+            Close();
+        }
 
         public SourceManagerWindow(DictationSettings settings)
         {
@@ -47,23 +83,36 @@ namespace IccCeDictation.Views
             FontFamily = UiKit.UiFont;
             SnapsToDevicePixels = true;
 
-            var root = new StackPanel { Margin = new Thickness(18, 16, 18, 16) };
+            // 用 Grid 而不是 StackPanel：嵌进面板抽屉后高度会被拉满，
+            // 让列表吃掉多余空间，避免下面空一大块
+            var root = new Grid { Margin = new Thickness(18, 16, 18, 16) };
+            for (int i = 0; i < 7; i++)
+                root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            root.RowDefinitions[2].Height = new GridLength(1, GridUnitType.Star);
 
-            root.Children.Add(UiKit.Label("词库源", 16, UiKit.TextBrush, FontWeights.SemiBold));
+            _title.Text = "词库源";
+            _title.FontSize = 16;
+            _title.FontWeight = FontWeights.SemiBold;
+            _title.FontFamily = UiKit.UiFont;
+            _title.Foreground = UiKit.TextBrush;
+            root.Children.Add(_title);
 
             var intro = UiKit.Label(
                 "源就是一个 index.json，里面列出该源提供的所有词库。官方源不可修改；你可以添加自己学校的共享目录或网址。",
                 11.5, UiKit.Muted);
             intro.TextWrapping = TextWrapping.Wrap;
             intro.Margin = new Thickness(0, 6, 0, 12);
+            Grid.SetRow(intro, 1);
             root.Children.Add(intro);
 
-            _list.Height = 226;
+            _list.MinHeight = 160;
             _list.BorderBrush = UiKit.BorderBrush;
             _list.BorderThickness = new Thickness(1);
             _list.Background = UiKit.Card;
             _list.SelectionChanged += (s, e) => UpdateButtons();
+            ScrollViewer.SetHorizontalScrollBarVisibility(_list, ScrollBarVisibility.Disabled);
             _list.MouseDoubleClick += (s, e) => BeginEdit();
+            Grid.SetRow(_list, 2);
             root.Children.Add(_list);
 
             var actions = new StackPanel
@@ -81,9 +130,11 @@ namespace IccCeDictation.Views
             actions.Children.Add(_btnEdit);
             actions.Children.Add(_btnToggle);
             actions.Children.Add(_btnDelete);
+            Grid.SetRow(actions, 3);
             root.Children.Add(actions);
 
             BuildEditor();
+            Grid.SetRow(_editor, 4);
             root.Children.Add(_editor);
 
             _hint.Text = "";
@@ -92,6 +143,7 @@ namespace IccCeDictation.Views
             _hint.Foreground = UiKit.Muted;
             _hint.TextWrapping = TextWrapping.Wrap;
             _hint.Margin = new Thickness(0, 8, 0, 0);
+            Grid.SetRow(_hint, 5);
             root.Children.Add(_hint);
 
             var bottom = new StackPanel
@@ -100,7 +152,8 @@ namespace IccCeDictation.Views
                 HorizontalAlignment = HorizontalAlignment.Right,
                 Margin = new Thickness(0, 12, 0, 0)
             };
-            bottom.Children.Add(new PillButton("关闭", Close, PillStyle.Primary, 12.5));
+            bottom.Children.Add(new PillButton("关闭", Finish, PillStyle.Primary, 12.5));
+            Grid.SetRow(bottom, 6);
             root.Children.Add(bottom);
 
             Content = root;
@@ -356,9 +409,13 @@ namespace IccCeDictation.Views
             var source = SelectedSource();
             bool editable = source != null && !source.IsOfficial;
 
+            // 换选别的源就取消「确认删除」的状态
+            if (!ReferenceEquals(_pendingDelete, source)) _pendingDelete = null;
+
             _btnEdit.SetEnabled(editable);
             _btnDelete.SetEnabled(editable);
             _btnToggle.SetEnabled(editable);
+            _btnDelete.Text = ReferenceEquals(_pendingDelete, source) && editable ? "确认删除" : "删除";
 
             if (source != null && editable)
                 _btnToggle.Text = source.Enabled ? "停用" : "启用";
@@ -387,12 +444,17 @@ namespace IccCeDictation.Views
                 return;
             }
 
-            var confirm = MessageBox.Show(this,
-                "确定删除词库源「" + source.Name + "」吗？\n（已缓存的词库文件会留在配置目录里）",
-                "删除词库源", MessageBoxButton.OKCancel, MessageBoxImage.Question);
+            // 内嵌在面板里时不弹 MessageBox（那是又一个顶层窗口，同样会被主界面压住），
+            // 改成「再点一次确认」
+            if (!ReferenceEquals(_pendingDelete, source))
+            {
+                _pendingDelete = source;
+                _btnDelete.Text = "确认删除";
+                SetHint("再点一次「确认删除」就删除「" + source.Name + "」；选中别的源会取消。", true);
+                return;
+            }
 
-            if (confirm != MessageBoxResult.OK) return;
-
+            _pendingDelete = null;
             _settings.Sources.Remove(source);
             WordBookStore.SaveSettings(_settings);
             Changed = true;

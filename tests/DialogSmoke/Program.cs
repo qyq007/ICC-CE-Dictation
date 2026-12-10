@@ -58,6 +58,9 @@ namespace DialogSmoke
             Section("模态期间禁用面板，关掉后恢复");
             RunModalScene(ref failed);
 
+            Section("大屏（ShowFloating）不禁用宿主");
+            RunFloatingScene(ref failed);
+
             Console.WriteLine(failed == 0 ? "\n通过，失败 0 项" : "\n失败 " + failed + " 项");
             return failed;
         }
@@ -102,14 +105,59 @@ namespace DialogSmoke
             DialogHost.Show(dialog, panel);
 
             Check("弹窗期间面板被禁用", false, enabledDuringShow, ref failed);
-            // 宿主主窗口被禁用，点不到、也不会被激活后盖到对话框上面
+            // 宿主主窗口被禁用：点不到、也不会被激活，自然升不到弹窗上面
             Check("弹窗期间宿主主窗口被禁用", false, hostEnabledDuringShow, ref failed);
-            // 关键：宿主在置顶层就会被主界面压住，弹窗期间必须降到普通层级
-            Check("弹窗期间宿主被降层级（不再是置顶）", false, hostTopmostDuringShow, ref failed);
+            // 不再碰宿主的置顶状态：以前每 0.9 秒降一次，正好和宿主自己的置顶互相拉锯
+            Check("弹窗期间宿主置顶状态不变（不抢层级）", true, hostTopmostDuringShow, ref failed);
             Check("关掉后面板恢复可用", true, panel.IsEnabled, ref failed);
             Check("关掉后宿主恢复可用", true, IsWindowEnabled(hostHwnd), ref failed);
-            Check("关掉后宿主恢复置顶（PPT 模式正常）", true,
+            Check("关掉后宿主仍是置顶（PPT 模式正常）", true,
                 (GetWindowLong(hostHwnd, GwlExStyle) & WsExTopmost) != 0, ref failed);
+
+            popup.IsOpen = false;
+            host.Close();
+            Pump();
+        }
+
+        /// <summary>大屏这类长窗口：只停用面板本身，主界面必须一直可用（老师还要用白板）。</summary>
+        private static void RunFloatingScene(ref int failed)
+        {
+            var host = new Window { Width = 420, Height = 320, Left = 160, Top = 160, Topmost = true };
+            var panel = new Border { Width = 300, Height = 200, Background = Brushes.White };
+            var popup = new Popup
+            {
+                Child = panel,
+                StaysOpen = true,
+                PlacementTarget = host,
+                Placement = PlacementMode.Center
+            };
+
+            host.Show();
+            Pump();
+            popup.IsOpen = true;
+            Pump();
+
+            Application.Current.MainWindow = host;
+            var hostHwnd = new WindowInteropHelper(host).EnsureHandle();
+
+            var dialog = new Window { Width = 240, Height = 160, Title = "大屏" };
+            var hostEnabledDuringShow = false;
+            var panelEnabledDuringShow = true;
+
+            dialog.Loaded += (s, e) => Dispatcher.CurrentDispatcher.BeginInvoke(
+                new Action(() =>
+                {
+                    hostEnabledDuringShow = IsWindowEnabled(hostHwnd);
+                    panelEnabledDuringShow = panel.IsEnabled;
+                    dialog.Close();
+                }),
+                DispatcherPriority.Background);
+
+            DialogHost.ShowFloating(dialog, panel, true);
+
+            Check("大屏期间宿主主窗口仍可用", true, hostEnabledDuringShow, ref failed);
+            Check("大屏期间面板被停用（避免两边同时朗读）", false, panelEnabledDuringShow, ref failed);
+            Check("大屏置顶", true, dialog.Topmost, ref failed);
 
             popup.IsOpen = false;
             host.Close();

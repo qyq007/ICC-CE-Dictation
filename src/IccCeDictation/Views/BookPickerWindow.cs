@@ -20,11 +20,40 @@ namespace IccCeDictation.Views
         private readonly TreeView _tree = new TreeView();
         private readonly TextBox _filter = new TextBox();
         private readonly TextBlock _hint = new TextBlock();
+        private readonly TextBlock _title = new TextBlock();
         private readonly PillButton _btnOpen;
 
         private Border _highlighted;
 
         public BookRef Selected { get; private set; }
+
+        /// <summary>内嵌到面板里时置 true：不再设置 DialogResult，改用 <see cref="Finished"/> 通知调用方。</summary>
+        public bool Embedded { get; private set; }
+
+        /// <summary>结束事件，参数 true = 选了词库，false = 取消。</summary>
+        public event EventHandler<bool> Finished;
+
+        /// <summary>切成内嵌模式（在 <see cref="DetachContent"/> 之前调用）。</summary>
+        public void Embed()
+        {
+            Embedded = true;
+            // 抽屉自带标题，内容里的重复标题藏起来
+            _title.Visibility = Visibility.Collapsed;
+        }
+
+        /// <summary>把界面从窗口里摘下来，交给面板的 <see cref="PanelSheet"/> 托管。</summary>
+        public FrameworkElement DetachContent()
+        {
+            var content = Content as FrameworkElement;
+            Content = null;
+            return content;
+        }
+
+        /// <summary>内嵌模式下让搜索框拿到焦点。</summary>
+        public void FocusFilter()
+        {
+            _filter.Focus();
+        }
 
         public BookPickerWindow(IEnumerable<BookRef> books, BookRef current)
         {
@@ -45,7 +74,12 @@ namespace IccCeDictation.Views
             var root = new DockPanel { Margin = new Thickness(18, 16, 18, 14) };
 
             var header = new StackPanel();
-            header.Children.Add(UiKit.Label("选择词库", 16, UiKit.TextBrush, FontWeights.SemiBold));
+            _title.Text = "选择词库";
+            _title.FontSize = 16;
+            _title.FontWeight = FontWeights.SemiBold;
+            _title.FontFamily = UiKit.UiFont;
+            _title.Foreground = UiKit.TextBrush;
+            header.Children.Add(_title);
 
             var intro = UiKit.Label("按目录分级显示，双击词库直接打开。", 11.5, UiKit.Muted);
             intro.Margin = new Thickness(0, 6, 0, 10);
@@ -80,7 +114,7 @@ namespace IccCeDictation.Views
             };
             _btnOpen = new PillButton("打开", Accept, PillStyle.Primary, 12.5);
             _btnOpen.SetEnabled(false);
-            bottom.Children.Add(new PillButton("取消", Close, PillStyle.Default, 12.5));
+            bottom.Children.Add(new PillButton("取消", () => Finish(false), PillStyle.Default, 12.5));
             bottom.Children.Add(_btnOpen);
 
             _hint.FontSize = 11.5;
@@ -289,9 +323,22 @@ namespace IccCeDictation.Views
 
             Selected = book;
 
+            Finish(true);
+        }
+
+        /// <summary>结束：内嵌模式发事件，独立窗口模式按 DialogResult 关窗。</summary>
+        public void Finish(bool ok)
+        {
+            if (Embedded)
+            {
+                var handler = Finished;
+                if (handler != null) handler(this, ok);
+                return;
+            }
+
             try
             {
-                DialogResult = true;
+                DialogResult = ok;
             }
             catch (InvalidOperationException)
             {
