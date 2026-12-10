@@ -868,16 +868,77 @@ namespace UiSmoke
                 RenderWindow(follow, 1180, 720, Path.Combine(outDir, "bigscreen-follow.png"));
                 follow.Close();
 
-                // 准备模式
+                // 准备模式：整屏网格分页
                 settings.BigScreenMode = BigScreenModes.Prepare;
                 var prepare = new BigScreenWindow(engine, settings, speech);
-                var rows = (List<Border>)GetField(prepare, "_prepareRows");
-                Check("准备-整本书都铺开", 8, rows.Count);
-                Check("准备-当前词高亮", true, rows[2].Background != null && !rows[2].Background.Equals(Brushes.Transparent));
-                Check("准备-其他词不高亮", true, rows[0].Background == Brushes.Transparent);
+                var cells = (List<Border>)GetField(prepare, "_cells");
+                var pageText = (TextBlock)GetField(prepare, "_pageText");
+                var pageColumns = (int)GetField(prepare, "_pageColumns");
+                var pageRows = (int)GetField(prepare, "_pageRows");
 
-                RenderWindow(prepare, 1180, 720, Path.Combine(outDir, "bigscreen-prepare.png"));
+                Check("准备-整本书都在这一页（8 个词）", 8, cells.Count);
+                Check("准备-一页分多列", true, pageColumns >= 2);
+                Check("准备-一页分多行", true, pageRows >= 2);
+                Check("准备-页码", "1 / 1", pageText.Text);
+                Check("准备-当前词高亮", true, cells[2].Background != null && !cells[2].Background.Equals(Brushes.Transparent));
+                Check("准备-其他词不高亮", true, cells[0].Background == Brushes.Transparent);
+
+                RenderWindow(prepare, 1180, 720, Path.Combine(outDir, "bigscreen-prepare-8.png"));
                 prepare.Close();
+
+                // 词多的时候分页：120 个词、一屏放不下 → 多页，翻页能换内容
+                var many = new DictationEngine();
+                var manyItems = new List<WordEntry>();
+                for (int i = 1; i <= 120; i++)
+                    manyItems.Add(new WordEntry { Text = "word" + i, Translation = "第 " + i + " 个词" });
+
+                many.Load(manyItems, false);
+                for (int i = 0; i < 9; i++) many.MoveNext();
+
+                var paged = new BigScreenWindow(many, settings, speech);
+                RenderWindow(paged, 1180, 720, Path.Combine(outDir, "bigscreen-prepare.png"));
+
+                var pagesProperty = paged.GetType().GetProperty("PageCount",
+                    BindingFlags.Instance | BindingFlags.NonPublic);
+                var pages = pagesProperty == null ? 1 : (int)pagesProperty.GetValue(paged, null);
+
+                var pagedCells = (List<Border>)GetField(paged, "_cells");
+                var pagedWords = (List<TextBlock>)GetField(paged, "_cellWords");
+                var pagedText = (TextBlock)GetField(paged, "_pageText");
+                var pageSize = (int)GetField(paged, "_pageSize");
+
+                var expectedPage = (many.Position - 1) / Math.Max(1, pageSize) + 1;
+
+                Check("准备-120 个词会分页", true, pages > 2);
+                Check("准备-自动翻到当前词所在页", expectedPage + " / " + pages, pagedText.Text);
+                Check("准备-每页格子数不超过一页容量", true, pagedCells.Count > 0 && pagedCells.Count <= pageSize);
+
+                var firstWordOnPage = pagedWords[0].Text;
+
+                Invoke(paged, "ChangePage", 1);
+                Check("准备-下一页", Math.Min(expectedPage + 1, pages) + " / " + pages, pagedText.Text);
+                Check("准备-翻页后内容变了", true,
+                    ((List<TextBlock>)GetField(paged, "_cellWords"))[0].Text != firstWordOnPage);
+
+                Invoke(paged, "ChangePage", -1);
+                Check("准备-上一页回到原页", expectedPage + " / " + pages, pagedText.Text);
+                Check("准备-翻回原页内容一致", firstWordOnPage,
+                    ((List<TextBlock>)GetField(paged, "_cellWords"))[0].Text);
+
+                // 边界：第一页再往前不越界
+                Invoke(paged, "ChangePage", -5);
+                Check("准备-第一页不会翻过头", expectedPage + " / " + pages, pagedText.Text);
+
+                paged.Close();
+
+                // 字号变大 → 每页格子变少
+                settings.BigScreenZoom = 2.0;
+                var bigZoom = new BigScreenWindow(many, settings, speech);
+                RenderWindow(bigZoom, 1180, 720, Path.Combine(outDir, "bigscreen-prepare-large.png"));
+                var bigCells = (List<Border>)GetField(bigZoom, "_cells");
+                Check("准备-字号放大后每页格子变少", true, bigCells.Count < pagedCells.Count);
+                bigZoom.Close();
+                settings.BigScreenZoom = 1.0;
 
                 // 缩放：字号跟着变，设置被夹在 0.6 ~ 2.0
                 settings.BigScreenZoom = 1.5;
@@ -943,6 +1004,15 @@ namespace UiSmoke
             host.UpdateLayout();
             // 大屏的主词字号是布局后按可用宽高算出来的，字号变了要再走一遍布局才能画对
             host.UpdateLayout();
+
+            // 准备模式的「列 × 行」取决于布局后的实际尺寸；测试里没有消息循环，
+            // 防抖定时器不会自己跑，这里直接触发一次重排。
+            var prepareHost = GetField(window, "_prepareHost") as FrameworkElement;
+            if (prepareHost != null && prepareHost.Visibility == Visibility.Visible)
+            {
+                Invoke(window, "RenderPrepare", true);
+                host.UpdateLayout();
+            }
 
             var bitmap = new RenderTargetBitmap(width, height, 96, 96, PixelFormats.Pbgra32);
             bitmap.Render(host);

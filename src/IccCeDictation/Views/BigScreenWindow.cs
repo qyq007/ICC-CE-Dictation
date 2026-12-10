@@ -5,8 +5,10 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Threading;
 using IccCeDictation.Models;
 using IccCeDictation.Services;
 
@@ -30,7 +32,7 @@ namespace IccCeDictation.Views
     {
         private const int RailSize = 5;
         private const double MinZoom = 0.6;
-        private const double MaxZoom = 2.0;
+        private const double MaxZoom = 3.0;
 
         private static readonly int[] RepeatOptions = { 1, 2, 3 };
         private static readonly int[] IntervalOptions = { 2, 3, 4, 5, 6, 8, 10, 15 };
@@ -52,11 +54,28 @@ namespace IccCeDictation.Views
         private TextBlock _zoomText;
         private TextBlock _status;
 
-        // 准备模式
-        private readonly ScrollViewer _prepareScroll = new ScrollViewer();
-        private readonly StackPanel _prepareList = new StackPanel();
-        private readonly List<Border> _prepareRows = new List<Border>();
-        private readonly List<TextBlock> _prepareWords = new List<TextBlock>();
+        // 准备模式：整屏网格分页（字号越大，一页放的格子越少）
+        private readonly Grid _prepareHost = new Grid();
+        private readonly Border _pageHost = new Border();
+        private readonly UniformGrid _pageGrid = new UniformGrid();
+        private readonly TextBlock _pageText = new TextBlock();
+        private readonly TextBlock _prepareHint = new TextBlock();
+        private PillButton _btnPrevPage;
+        private PillButton _btnNextPage;
+        private readonly List<Border> _cells = new List<Border>();
+        private readonly List<TextBlock> _cellWords = new List<TextBlock>();
+        private readonly DispatcherTimer _relayout = new DispatcherTimer
+        {
+            Interval = TimeSpan.FromMilliseconds(120)
+        };
+
+        private int _preparePage;      // 0 起
+        private int _pageSize = 1;     // 每页格子数 = 列 × 行
+        private int _pageColumns = 4;
+        private int _pageRows = 4;
+        private double _pageWordSize = 26;
+        private double _pageSubSize = 13;
+        private bool _prepareDirty = true;
 
         // 跟读模式
         private readonly Grid _followHost = new Grid();
@@ -112,7 +131,7 @@ namespace IccCeDictation.Views
             var stage = new Grid();
             BuildPrepare();
             BuildFollow();
-            stage.Children.Add(_prepareScroll);
+            stage.Children.Add(_prepareHost);
             stage.Children.Add(_followHost);
             root.Children.Add(stage);
 
@@ -208,91 +227,389 @@ namespace IccCeDictation.Views
 
         #endregion
 
-        #region 准备模式
+        #region 准备模式（整屏网格分页）
 
+        /// <summary>
+        /// 准备模式不再是一列长列表：整块屏切成「列 × 行」的格子墙，一页放满一屏，
+        /// 词多了就分页。字号（顶栏 −/+/Ctrl+滚轮）变大会让格子变少、页数变多，
+        /// 反过来字号变小一页能塞下更多词——始终把屏幕用满。
+        /// </summary>
         private void BuildPrepare()
         {
-            _prepareScroll.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
-            _prepareScroll.HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled;
-            _prepareScroll.Padding = new Thickness(24, 10, 24, 24);
-            _prepareScroll.Content = _prepareList;
-            _prepareScroll.Background = Brushes.White;
+            _prepareHost.Background = Brushes.White;
+
+            var dock = new DockPanel { LastChildFill = true, Margin = new Thickness(16, 10, 16, 8) };
+
+            // 页脚：左边说明，右边翻页
+            var footer = new Grid { Margin = new Thickness(4, 8, 4, 0) };
+            footer.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            footer.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            _prepareHint.FontSize = 12.5;
+            _prepareHint.FontFamily = UiKit.UiFont;
+            _prepareHint.Foreground = UiKit.Muted;
+            _prepareHint.VerticalAlignment = VerticalAlignment.Center;
+            _prepareHint.TextTrimming = TextTrimming.CharacterEllipsis;
+            Grid.SetColumn(_prepareHint, 0);
+            footer.Children.Add(_prepareHint);
+
+            var nav = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                HorizontalAlignment = HorizontalAlignment.Right,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+
+            _btnPrevPage = new PillButton("上一页", () => ChangePage(-1), PillStyle.Default, 12.5);
+            _btnNextPage = new PillButton("下一页", () => ChangePage(1), PillStyle.Default, 12.5);
+
+            _pageText.FontSize = 12.5;
+            _pageText.FontFamily = UiKit.UiFont;
+            _pageText.Foreground = UiKit.TextBrush;
+            _pageText.VerticalAlignment = VerticalAlignment.Center;
+            _pageText.TextAlignment = TextAlignment.Center;
+            _pageText.MinWidth = 76;
+            _pageText.Margin = new Thickness(2, 0, 4, 0);
+
+            nav.Children.Add(_btnPrevPage);
+            nav.Children.Add(_pageText);
+            nav.Children.Add(_btnNextPage);
+            Grid.SetColumn(nav, 1);
+            footer.Children.Add(nav);
+
+            DockPanel.SetDock(footer, Dock.Bottom);
+            dock.Children.Add(footer);
+
+            _pageHost.ClipToBounds = true;
+            _pageHost.Child = _pageGrid;
+            _pageHost.SizeChanged += OnPageSizeChanged;
+            dock.Children.Add(_pageHost);
+
+            _prepareHost.Children.Add(dock);
+
+            // 拖窗口 / 切全屏时连续触发 SizeChanged，防抖一下再重排，免得每帧重造几百个格子
+            _relayout.Tick += (s, e) =>
+            {
+                _relayout.Stop();
+                RenderPrepare(true);
+            };
         }
 
-        private void BuildPrepareRows()
+        private void OnPageSizeChanged(object sender, SizeChangedEventArgs e)
         {
-            _prepareList.Children.Clear();
-            _prepareRows.Clear();
-            _prepareWords.Clear();
+            if (!IsPrepareMode) return;
 
+            _prepareDirty = true;
+            _relayout.Stop();
+            _relayout.Start();
+        }
+
+        private bool IsPrepareMode
+        {
+            get { return BigScreenModes.Normalize(_settings.BigScreenMode) != BigScreenModes.Follow; }
+        }
+
+        /// <summary>总页数（每页格子数由当前字号和窗口尺寸决定）。</summary>
+        private int PageCount
+        {
+            get
+            {
+                var count = _engine.PlayOrder.Count;
+                if (count <= 0 || _pageSize <= 0) return 1;
+                return Math.Max(1, (int)Math.Ceiling(count / (double)_pageSize));
+            }
+        }
+
+        /// <summary>重画准备模式；<paramref name="followCurrent"/> 为 true 时自动翻到当前词所在页。</summary>
+        private void RenderPrepare(bool followCurrent)
+        {
             var order = _engine.PlayOrder;
+
             if (order.Count == 0)
             {
-                _prepareList.Children.Add(UiKit.Label("词库为空", 22, UiKit.Muted));
+                _pageGrid.Children.Clear();
+                _cells.Clear();
+                _cellWords.Clear();
+                _pageGrid.Children.Add(UiKit.Label("词库为空", 24, UiKit.Muted));
+                _pageText.Text = "";
+                _prepareHint.Text = "";
                 return;
             }
 
+            if (_prepareDirty || _cells.Count == 0)
+            {
+                BuildPage(followCurrent);
+                return;
+            }
+
+            var pages = PageCount;
+            var target = followCurrent && _engine.Position > 0
+                ? Math.Min(pages - 1, (_engine.Position - 1) / _pageSize)
+                : Math.Min(_preparePage, pages - 1);
+
+            if (target != _preparePage)
+            {
+                _preparePage = target;
+                BuildPage(false);
+                return;
+            }
+
+            UpdatePrepareHighlight();
+            UpdatePrepareFooter();
+        }
+
+        /// <summary>按当前字号和可用区域算出「列 × 行」，再把这一页的格子填进去。</summary>
+        private void BuildPage(bool followCurrent)
+        {
+            var order = _engine.PlayOrder;
+            MeasurePage(order);
+
+            var pages = PageCount;
+
+            if (followCurrent && _engine.Position > 0)
+                _preparePage = Math.Min(pages - 1, (_engine.Position - 1) / _pageSize);
+            if (_preparePage < 0) _preparePage = 0;
+            if (_preparePage > pages - 1) _preparePage = pages - 1;
+
+            _pageGrid.Children.Clear();
+            _cells.Clear();
+            _cellWords.Clear();
+
+            _pageGrid.Columns = _pageColumns;
+            _pageGrid.Rows = _pageRows;
+
+            var start = _preparePage * _pageSize;
+            var end = Math.Min(order.Count, start + _pageSize);
+
+            for (int i = start; i < end; i++)
+                AddCell(i, order[i]);
+
+            _prepareDirty = false;
+            UpdatePrepareHighlight();
+            UpdatePrepareFooter();
+        }
+
+        /// <summary>算格子的宽高：按全书最长的词来定列宽，字形不会互相挤。</summary>
+        private void MeasurePage(IReadOnlyList<WordEntry> order)
+        {
+            var availW = _pageHost.ActualWidth > 40 ? _pageHost.ActualWidth : 900;
+            var availH = _pageHost.ActualHeight > 40 ? _pageHost.ActualHeight : 600;
+
+            var wordSize = Math.Max(12, 26 * Zoom);
+            var subSize = Math.Max(9, wordSize * 0.52);
+
+            var typeface = new Typeface(UiKit.UiFont, FontStyles.Normal, FontWeights.Medium, FontStretches.Normal);
+            var dpi = VisualTreeHelper.GetDpi(this).PixelsPerDip;
+
+            double widest = 0;
+            string widestText = "";
             for (int i = 0; i < order.Count; i++)
             {
-                var index = i;
-                var entry = order[i];
+                var text = order[i].Text ?? "";
+                if (text.Length == 0) continue;
 
-                var row = new Border
+                var formatted = new FormattedText(text, CultureInfo.CurrentUICulture,
+                    FlowDirection.LeftToRight, typeface, wordSize, Brushes.Black, dpi);
+
+                if (formatted.Width > widest)
                 {
-                    CornerRadius = new CornerRadius(8),
-                    Padding = new Thickness(10, 6, 12, 6),
-                    Margin = new Thickness(0, 1, 0, 1),
-                    Background = Brushes.Transparent,
-                    Cursor = Cursors.Hand
-                };
+                    widest = formatted.Width;
+                    widestText = text;
+                }
+            }
 
-                var grid = new Grid();
-                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(64) });
-                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            if (widest <= 0)
+            {
+                widest = wordSize * 3;
+                widestText = "词";
+            }
 
-                var number = UiKit.Label((i + 1).ToString(), 15 * Zoom, UiKit.Faint);
-                number.TextAlignment = TextAlignment.Right;
-                number.Margin = new Thickness(0, 0, 14, 0);
-                Grid.SetColumn(number, 0);
-                grid.Children.Add(number);
+            var cellWidth = widest + wordSize * 1.1 + 26;   // 左右留白 + 序号
+            var cellHeight = wordSize * 1.42 + subSize * 1.5 + 20;
 
-                var word = UiKit.Label(entry.Text, 24 * Zoom, UiKit.TextBrush, FontWeights.Medium);
-                Grid.SetColumn(word, 1);
-                grid.Children.Add(word);
+            var cols = (int)Math.Floor(availW / Math.Max(60, cellWidth));
+            var rows = (int)Math.Floor(availH / Math.Max(48, cellHeight));
 
-                var translation = UiKit.Label(entry.GetSubtitle(), 15 * Zoom, UiKit.Muted);
-                translation.Margin = new Thickness(16, 0, 0, 0);
-                translation.TextTrimming = TextTrimming.CharacterEllipsis;
-                Grid.SetColumn(translation, 2);
-                grid.Children.Add(translation);
+            if (cols < 1) cols = 1;
+            if (rows < 1) rows = 1;
+            if (cols > 14) cols = 14;
+            if (rows > 12) rows = 12;
 
-                row.Child = grid;
-                row.MouseLeftButtonUp += (s, e) => JumpTo(index);
+            // 词少的时候（一页就能放下）摆成接近方形的一整块，别拉成一条
+            var count = order.Count;
+            if (count < cols * rows)
+            {
+                var side = (int)Math.Ceiling(Math.Sqrt(count));
+                cols = Math.Max(1, Math.Min(cols, side));
+                rows = Math.Max(1, Math.Min(rows, (int)Math.Ceiling(count / (double)cols)));
+            }
 
-                _prepareRows.Add(row);
-                _prepareWords.Add(word);
-                _prepareList.Children.Add(row);
+            _pageColumns = cols;
+            _pageRows = rows;
+            _pageSize = cols * rows;
+
+            // 格子定了之后，再把字号往上顶到刚好塞满格子——
+            // 词少的时候一页只有几格，字就该跟着变大，而不是缩在中间一小团。
+            var cellW = availW / cols;
+            var cellH = availH / rows;
+            _pageWordSize = FitPageWordSize(widestText, wordSize, cellW, cellH);
+            _pageSubSize = Math.Max(9, _pageWordSize * 0.5);
+        }
+
+        /// <summary>在「用户字号」到「用户字号 × 2.2」之间，取能塞进格子的最大字号。</summary>
+        private double FitPageWordSize(string widestText, double baseSize, double cellWidth, double cellHeight)
+        {
+            if (string.IsNullOrEmpty(widestText)) return baseSize;
+
+            var limit = baseSize * 2.2;
+            var maxWidth = Math.Max(48, cellWidth - 34);        // 左右留白 + 序号
+
+            // 格子够高就预留一行释义的位置
+            var reserve = cellHeight > baseSize * 2.4 ? baseSize * 0.5 * 1.6 + 6 : 0;
+            var maxHeight = Math.Max(24, cellHeight - 16 - reserve);
+
+            var typeface = new Typeface(UiKit.UiFont, FontStyles.Normal, FontWeights.Medium, FontStretches.Normal);
+            var dpi = VisualTreeHelper.GetDpi(this).PixelsPerDip;
+
+            var best = baseSize;
+            for (double size = baseSize; size <= limit + 0.01; size += 2)
+            {
+                var formatted = new FormattedText(widestText, CultureInfo.CurrentUICulture,
+                    FlowDirection.LeftToRight, typeface, size, Brushes.Black, dpi);
+
+                if (formatted.Width > maxWidth || formatted.Height > maxHeight) break;
+                best = size;
+            }
+
+            return best;
+        }
+
+        private void AddCell(int index, WordEntry entry)
+        {
+            var wordSize = _pageWordSize;
+            var subSize = _pageSubSize;
+
+            var cellWidth = _pageHost.ActualWidth / Math.Max(1, _pageColumns);
+            var cellHeight = _pageHost.ActualHeight / Math.Max(1, _pageRows);
+
+            // 格子太矮就不放释义了，把词放大更实用
+            var showSub = cellHeight > wordSize * 1.5 + subSize * 1.6 + 16
+                && !string.IsNullOrWhiteSpace(entry.GetSubtitle());
+
+            var cell = new Border
+            {
+                Margin = new Thickness(3),
+                CornerRadius = new CornerRadius(10),
+                Padding = new Thickness(8, 4, 8, 4),
+                Background = Brushes.Transparent,
+                BorderBrush = UiKit.BorderBrush,
+                BorderThickness = new Thickness(1),
+                Cursor = Cursors.Hand,
+                SnapsToDevicePixels = true
+            };
+
+            var layout = new Grid();
+
+            var number = UiKit.Label((index + 1).ToString(), Math.Max(9, wordSize * 0.4), UiKit.Faint);
+            number.HorizontalAlignment = HorizontalAlignment.Left;
+            number.VerticalAlignment = VerticalAlignment.Top;
+            number.Margin = new Thickness(2, 1, 0, 0);
+            layout.Children.Add(number);
+
+            var stack = new StackPanel
+            {
+                Orientation = Orientation.Vertical,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+
+            var maxText = Math.Max(48, cellWidth - 26);
+
+            var word = UiKit.Label(entry.Text, wordSize, UiKit.TextBrush, FontWeights.Medium);
+            word.TextAlignment = TextAlignment.Center;
+            word.HorizontalAlignment = HorizontalAlignment.Center;
+            word.TextTrimming = TextTrimming.CharacterEllipsis;
+            word.MaxWidth = maxText;
+            stack.Children.Add(word);
+
+            if (showSub)
+            {
+                var sub = UiKit.Label(entry.GetSubtitle(), subSize, UiKit.Muted);
+                sub.TextAlignment = TextAlignment.Center;
+                sub.HorizontalAlignment = HorizontalAlignment.Center;
+                sub.TextTrimming = TextTrimming.CharacterEllipsis;
+                sub.MaxWidth = maxText;
+                sub.Margin = new Thickness(0, 2, 0, 0);
+                stack.Children.Add(sub);
+            }
+
+            layout.Children.Add(stack);
+            cell.Child = layout;
+
+            var target = index;
+            cell.MouseLeftButtonUp += (s, e) => JumpTo(target);
+
+            _pageGrid.Children.Add(cell);
+            _cells.Add(cell);
+            _cellWords.Add(word);
+        }
+
+        private void UpdatePrepareHighlight()
+        {
+            var current = _engine.Position - 1;
+            var start = _preparePage * _pageSize;
+
+            for (int i = 0; i < _cells.Count; i++)
+            {
+                var active = start + i == current;
+
+                _cells[i].Background = active ? UiKit.Hex("#DCE8FF") : Brushes.Transparent;
+                _cells[i].BorderBrush = active ? UiKit.Accent : UiKit.BorderBrush;
+                _cellWords[i].Foreground = active ? UiKit.Accent : UiKit.TextBrush;
+                _cellWords[i].FontWeight = active ? FontWeights.SemiBold : FontWeights.Medium;
             }
         }
 
-        private void UpdatePrepareHighlight(bool scroll)
+        private void UpdatePrepareFooter()
         {
-            var current = Math.Max(0, _engine.Position - 1);
+            var pages = PageCount;
+            _pageText.Text = (_preparePage + 1) + " / " + pages;
 
-            for (int i = 0; i < _prepareRows.Count; i++)
+            _prepareHint.Text = string.Format("共 {0} 个词 · 每页 {1} 列 × {2} 行 · 字号 {3}% · 点词语可跳转",
+                _engine.PlayOrder.Count, _pageColumns, _pageRows, (int)Math.Round(Zoom * 100));
+
+            if (_btnPrevPage != null) _btnPrevPage.SetEnabled(_preparePage > 0);
+            if (_btnNextPage != null) _btnNextPage.SetEnabled(_preparePage < pages - 1);
+        }
+
+        private void ChangePage(int delta)
+        {
+            if (!IsPrepareMode) return;
+
+            if (_prepareDirty || _cells.Count == 0)
             {
-                var active = i == current;
-                _prepareRows[i].Background = active ? UiKit.Hex("#DCE8FF") : Brushes.Transparent;
-                _prepareWords[i].Foreground = active ? UiKit.Accent : UiKit.TextBrush;
-                _prepareWords[i].FontWeight = active ? FontWeights.SemiBold : FontWeights.Medium;
+                RenderPrepare(true);
+                return;
             }
 
-            if (scroll && current >= 0 && current < _prepareRows.Count)
+            var pages = PageCount;
+            var target = _preparePage + delta;
+
+            if (target < 0)
             {
-                try { _prepareRows[current].BringIntoView(); }
-                catch (Exception) { /* 还没布局好就算了 */ }
+                SetStatus("已经是第一页");
+                return;
             }
+
+            if (target >= pages)
+            {
+                SetStatus("已经是最后一页");
+                return;
+            }
+
+            _preparePage = target;
+            BuildPage(false);
+            SetStatus(string.Format("第 {0} 页 / 共 {1} 页", _preparePage + 1, pages));
         }
 
         #endregion
@@ -450,7 +767,7 @@ namespace IccCeDictation.Views
                 var active = started && index == current;
 
                 _railWords[i].Text = inRange ? order[index].Text : "";
-                _railWords[i].FontSize = (active ? 30 : 23) * Zoom;
+                _railWords[i].FontSize = (active ? 30 : 23) * RailZoom;
                 _railWords[i].FontWeight = active ? FontWeights.SemiBold : FontWeights.Normal;
                 _railWords[i].Foreground = active ? UiKit.Accent : UiKit.Muted;
                 _railCells[i].Background = active ? UiKit.Hex("#DCE8FF") : Brushes.Transparent;
@@ -461,7 +778,7 @@ namespace IccCeDictation.Views
 
             var showSub = started && entry != null && _settings.FollowShowTranslation;
             _bigSub.Text = showSub ? entry.GetSubtitle() : (started ? "" : "点「开始跟读」");
-            _bigSub.FontSize = 30 * Zoom;
+            _bigSub.FontSize = 30 * RailZoom;
             _bigProgress.Text = string.Format("{0} / {1}", _engine.Position, _engine.Count);
 
             FitBigWord();
@@ -481,6 +798,12 @@ namespace IccCeDictation.Views
             }
         }
 
+        /// <summary>跟读模式的辅助文字用这个（封顶 2.0，300% 时副标题不会压住主词）。</summary>
+        private double RailZoom
+        {
+            get { return Math.Min(Zoom, 2.0); }
+        }
+
         private void SetMode(string mode, bool announce = true)
         {
             var value = BigScreenModes.Normalize(mode);
@@ -492,7 +815,7 @@ namespace IccCeDictation.Views
             _btnPrepare.SetActive(!follow);
             _btnFollow.SetActive(follow);
 
-            _prepareScroll.Visibility = follow ? Visibility.Collapsed : Visibility.Visible;
+            _prepareHost.Visibility = follow ? Visibility.Collapsed : Visibility.Visible;
             _followHost.Visibility = follow ? Visibility.Visible : Visibility.Collapsed;
 
             // 遍数 / 间隔 / 释义只在跟读模式有用
@@ -505,24 +828,23 @@ namespace IccCeDictation.Views
             if (follow) RenderFollow();
             else
             {
-                if (_prepareRows.Count == 0) BuildPrepareRows();
-                UpdatePrepareHighlight(true);
+                // 刚从隐藏变可见时实际尺寸才知道，标记成脏让下一次布局重排
+                _prepareDirty = true;
+                RenderPrepare(true);
             }
 
             if (announce)
-                SetStatus(follow ? "跟读模式：左边 5 个词滚动，右边大字朗读" : "准备模式：点任意词可跳到那里");
+                SetStatus(follow
+                    ? "跟读模式：左边 5 个词滚动，右边大字朗读"
+                    : "准备模式：整屏分页显示，点词语跳到那里，PageUp/PageDown 翻页");
         }
 
         private void RenderCurrent()
         {
             if (!_ready) return;
 
-            if (BigScreenModes.Normalize(_settings.BigScreenMode) == BigScreenModes.Follow) RenderFollow();
-            else
-            {
-                if (_prepareRows.Count == 0) BuildPrepareRows();
-                UpdatePrepareHighlight(true);
-            }
+            if (IsPrepareMode) RenderPrepare(true);
+            else RenderFollow();
         }
 
         private void Step(int delta)
@@ -753,20 +1075,18 @@ namespace IccCeDictation.Views
             ApplyZoom();
         }
 
-        /// <summary>缩放：辅助文字按倍数放大；主词始终铺满右侧，靠留白变多/变少体现。</summary>
+        /// <summary>缩放：准备模式的格子数、跟读模式的辅助文字都跟着变；主词永远铺满右侧。</summary>
         private void ApplyZoom()
         {
             var zoom = Zoom;
             if (_zoomText != null) _zoomText.Text = (int)Math.Round(zoom * 100) + "%";
 
-            _bigProgress.FontSize = 15 * zoom;
+            _bigProgress.FontSize = 15 * RailZoom;
             _bigSub.FontSize = 30 * zoom;
 
-            if (_prepareRows.Count > 0)
-            {
-                BuildPrepareRows();
-                UpdatePrepareHighlight(false);
-            }
+            // 字号变了 → 每页能放的格子也变了，整页重排
+            _prepareDirty = true;
+            if (IsPrepareMode) RenderPrepare(true);
 
             RenderFollow();
         }
@@ -799,10 +1119,19 @@ namespace IccCeDictation.Views
         private void OnPreviewMouseWheel(object sender, MouseWheelEventArgs e)
         {
             // Ctrl + 滚轮调缩放，和浏览器一致
-            if ((Keyboard.Modifiers & ModifierKeys.Control) == 0) return;
+            if ((Keyboard.Modifiers & ModifierKeys.Control) != 0)
+            {
+                ChangeZoom(e.Delta > 0 ? 0.1 : -0.1);
+                e.Handled = true;
+                return;
+            }
 
-            ChangeZoom(e.Delta > 0 ? 0.1 : -0.1);
-            e.Handled = true;
+            // 准备模式没有滚动条了：滚轮直接翻页
+            if (IsPrepareMode)
+            {
+                ChangePage(e.Delta > 0 ? -1 : 1);
+                e.Handled = true;
+            }
         }
 
         private void OnPreviewKeyDown(object sender, KeyEventArgs e)
@@ -821,14 +1150,35 @@ namespace IccCeDictation.Views
                     break;
 
                 case Key.Right:
-                case Key.PageDown:
                     Step(1);
                     e.Handled = true;
                     break;
 
                 case Key.Left:
-                case Key.PageUp:
                     Step(-1);
+                    e.Handled = true;
+                    break;
+
+                case Key.PageDown:
+                    // 准备模式下按页翻；跟读模式还是一词一步
+                    if (IsPrepareMode) ChangePage(1);
+                    else Step(1);
+                    e.Handled = true;
+                    break;
+
+                case Key.PageUp:
+                    if (IsPrepareMode) ChangePage(-1);
+                    else Step(-1);
+                    e.Handled = true;
+                    break;
+
+                case Key.Home:
+                    if (IsPrepareMode && _engine.MoveTo(0)) RenderCurrent();
+                    e.Handled = true;
+                    break;
+
+                case Key.End:
+                    if (IsPrepareMode && _engine.MoveTo(_engine.Count - 1)) RenderCurrent();
                     e.Handled = true;
                     break;
 
