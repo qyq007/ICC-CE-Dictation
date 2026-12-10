@@ -31,6 +31,9 @@ namespace DialogSmoke
         [DllImport("user32.dll")]
         private static extern int GetWindowLong(IntPtr hWnd, int nIndex);
 
+        [DllImport("user32.dll")]
+        private static extern bool IsWindowEnabled(IntPtr hWnd);
+
         [STAThread]
         private static int Main()
         {
@@ -79,11 +82,17 @@ namespace DialogSmoke
 
             var dialog = new Window { Width = 240, Height = 160, Title = "模态" };
             var enabledDuringShow = true;
+            var hostEnabledDuringShow = true;
+
+            // 让 HostHandleOf 能认准宿主主窗口
+            Application.Current.MainWindow = host;
+            var hostHwnd = new WindowInteropHelper(host).EnsureHandle();
 
             dialog.Loaded += (s, e) => Dispatcher.CurrentDispatcher.BeginInvoke(
                 new Action(() =>
                 {
                     enabledDuringShow = panel.IsEnabled;
+                    hostEnabledDuringShow = IsWindowEnabled(hostHwnd);
                     dialog.Close();
                 }),
                 DispatcherPriority.Background);
@@ -91,7 +100,10 @@ namespace DialogSmoke
             DialogHost.Show(dialog, panel);
 
             Check("弹窗期间面板被禁用", false, enabledDuringShow, ref failed);
-            Check("关掉后恢复可用", true, panel.IsEnabled, ref failed);
+            // 宿主主窗口被禁用，点不到、也不会被激活后盖到对话框上面（不再需要抢 Z 序）
+            Check("弹窗期间宿主主窗口被禁用", false, hostEnabledDuringShow, ref failed);
+            Check("关掉后面板恢复可用", true, panel.IsEnabled, ref failed);
+            Check("关掉后宿主恢复可用", true, IsWindowEnabled(hostHwnd), ref failed);
 
             popup.IsOpen = false;
             host.Close();

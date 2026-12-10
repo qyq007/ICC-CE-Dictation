@@ -1111,8 +1111,8 @@ namespace IccCeDictation.Views
             StopPlayback();
 
             var window = new BigScreenWindow(_engine, _settings, _speech);
-            // 大屏自己带「置顶」开关，这里按开关的当前值决定要不要强制盖在最上面
-            DialogHost.Show(window, this, _settings.BigScreenTopmost);
+            // 大屏要开一整节课：不禁用主窗口（老师还要用白板），只按它的「置顶」开关决定层级
+            DialogHost.ShowFloating(window, this, _settings.BigScreenTopmost);
 
             // 大屏里可能翻过词、也可能在跟读模式里读完了
             _completed = false;

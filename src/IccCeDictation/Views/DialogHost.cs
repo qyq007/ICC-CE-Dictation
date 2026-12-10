@@ -3,21 +3,22 @@ using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Interop;
 using System.Windows.Media;
-using System.Windows.Threading;
 
 namespace IccCeDictation.Views
 {
     /// <summary>
-    /// 让插件自己开的窗口（词库源管理、选择词库、大屏、文件选择框…）永远浮在主界面之上。
+    /// 让插件自己开的窗口（词库源管理、选择词库、大屏、文件选择框…）稳稳地浮在主界面之上。
     ///
-    /// 面板是挂在宿主的 Popup（或置顶浮窗）里的，那是另一个顶层 HWND。
-    /// 只把对话框的 Owner 设成这个 Popup 还不够稳——宿主主界面本身可能是置顶窗口，
-    /// 或者宿主会把自己的浮层重新提到最上，结果就是「对话框一开就被主界面挡住」。
+    /// 关键点：不要靠「隔一会儿把自己提上来」这种抢 Z 序的办法——那会和宿主的置顶浮层
+    /// 来回拉锯，屏幕上就是两个窗口一闪一闪地抢。这里换成三条静态规则：
     ///
-    /// 所以这里做三件事：
-    ///   1. Owner 直接挂到面板所在的顶层 HWND（WindowInteropHelper 允许传 HWND）；
-    ///   2. 无条件把对话框放进置顶层（Topmost），非置顶窗口再也压不住它；
-    ///   3. 窗口显示期间隔一会儿再摆一次 Z 序（宿主重新置顶自己的浮层时能抢回来）。
+    ///   1. 窗口的 Owner 直接设成面板所在的顶层 HWND（WindowInteropHelper 允许传 HWND）；
+    ///   2. 窗口只在创建时进一次置顶层（Topmost），之后不再周期性重排；
+    ///   3. 短弹窗打开期间把宿主主窗口 EnableWindow 关掉——宿主既点不到也激活不了，
+    ///      自然就不会跑到对话框上面去（这就是标准模态窗口的做法）。
+    ///
+    /// 大屏这类要开一整节课的窗口不走第 3 条（不能让老师整节课都用不了主界面），
+    /// 只保留「置顶」开关 + 被别的窗口激活后提回来一次。
     /// </summary>
     internal static class DialogHost
     {
@@ -26,88 +27,89 @@ namespace IccCeDictation.Views
         private const uint SwpNoMove = 0x0002;
         private const uint SwpNoActivate = 0x0010;
 
+        private const uint GwOwner = 4;
+
         [DllImport("user32.dll")]
         private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter,
             int x, int y, int cx, int cy, uint flags);
 
+        [DllImport("user32.dll")]
+        private static extern bool EnableWindow(IntPtr hWnd, bool enable);
+
+        [DllImport("user32.dll")]
+        private static extern bool IsWindowEnabled(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetWindow(IntPtr hWnd, uint uCmd);
+
         /// <summary>
-        /// 以模态方式打开对话框：挂好 Owner、置顶，并在对话框关掉之前把面板禁用。
-        /// WPF 的 ShowDialog 只会禁用 Window，面板挂在 Popup 里禁不到，不禁用的话
-        /// 用户在弹窗期间还能点面板上的按钮（比如再开一个源管理窗口）。
+        /// 短弹窗（源管理、选择词库、文件框）：模态打开。
+        /// 期间宿主主窗口被禁用，谁也不会跑到对话框上面去，也就不会出现窗口互相抢。
         /// </summary>
         public static bool? Show(Window dialog, FrameworkElement anchor)
         {
-            return Show(dialog, anchor, true);
-        }
-
-        /// <param name="keepAbove">是否强制置顶。大屏按用户自己的「置顶」开关来传。</param>
-        public static bool? Show(Window dialog, FrameworkElement anchor, bool keepAbove)
-        {
             if (dialog == null) return null;
 
-            Attach(dialog, anchor, keepAbove);
+            Attach(dialog, anchor, true, false);
 
-            var restore = anchor != null && anchor.IsEnabled;
+            var host = HostHandleOf(anchor);
+            var restoreHost = host != IntPtr.Zero && IsWindowEnabled(host);
+            var restoreAnchor = anchor != null && anchor.IsEnabled;
+
             try
             {
-                if (restore) anchor.IsEnabled = false;
+                if (restoreAnchor) anchor.IsEnabled = false;
+                if (restoreHost) EnableWindow(host, false);
                 return dialog.ShowDialog();
             }
             finally
             {
-                if (restore) anchor.IsEnabled = true;
+                if (restoreHost) EnableWindow(host, true);
+                if (restoreAnchor) anchor.IsEnabled = true;
             }
-        }
-
-        /// <summary>把对话框挂到 <paramref name="anchor"/> 所在的那个顶层窗口上，并保持置顶。</summary>
-        public static void Attach(Window dialog, Visual anchor)
-        {
-            Attach(dialog, anchor, true);
-        }
-
-        public static void Attach(Window dialog, Visual anchor, bool keepAbove)
-        {
-            if (dialog == null) return;
-
-            var hwnd = HandleOf(anchor);
-            if (hwnd != IntPtr.Zero)
-            {
-                AttachToHandle(dialog, hwnd);
-                KeepAbove(dialog, keepAbove);
-                return;
-            }
-
-            // 面板还没上屏（自测里直接构造）时退回宿主主窗口
-            try
-            {
-                var owner = Application.Current == null ? null : Application.Current.MainWindow;
-                if (owner != null && !ReferenceEquals(owner, dialog) && owner.IsVisible)
-                {
-                    dialog.Owner = owner;
-                    KeepAbove(dialog, keepAbove);
-                    return;
-                }
-            }
-            catch (Exception)
-            {
-                // 宿主窗口拿不到就让对话框自己居中
-            }
-
-            KeepAbove(dialog, keepAbove);
-            dialog.WindowStartupLocation = WindowStartupLocation.CenterScreen;
         }
 
         /// <summary>
-        /// 系统文件选择框（OpenFileDialog 不是 WPF 的 Window，没法直接设 Owner/Topmost）。
-        /// 这里先开一个透明的 1×1 置顶窗口当它的 Owner，文件框就跟着浮在面板上面了。
+        /// 长窗口（大屏）：宿主保持可用，只按 <paramref name="topmost"/> 决定是否置顶。
+        /// 置顶时被别的窗口激活会把自己提回来一次（每点一次宿主只动一次，不会来回闪）。
+        /// </summary>
+        public static bool? ShowFloating(Window dialog, FrameworkElement anchor, bool topmost)
+        {
+            if (dialog == null) return null;
+
+            Attach(dialog, anchor, topmost, true);
+
+            var restoreAnchor = anchor != null && anchor.IsEnabled;
+            try
+            {
+                if (restoreAnchor) anchor.IsEnabled = false;
+                return dialog.ShowDialog();
+            }
+            finally
+            {
+                if (restoreAnchor) anchor.IsEnabled = true;
+            }
+        }
+
+        /// <summary>
+        /// 系统文件选择框（OpenFileDialog 不是 WPF 的 Window，没法直接设 Owner）。
+        /// 先开一个 1×1 全透明置顶窗口当它的 Owner，文件框就跟着浮在面板上面；
+        /// 期间同样禁用宿主主窗口，防止主界面被激活后盖上来。
         /// </summary>
         public static bool PickFile(Microsoft.Win32.OpenFileDialog dialog, FrameworkElement anchor)
         {
             if (dialog == null) return false;
 
+            var host = HostHandleOf(anchor);
+            var restoreHost = host != IntPtr.Zero && IsWindowEnabled(host);
+            var restoreAnchor = anchor != null && anchor.IsEnabled;
+
             Window proxy = null;
             try
             {
+                if (restoreAnchor) anchor.IsEnabled = false;
+                if (restoreHost) EnableWindow(host, false);
+
                 proxy = CreateProxyOwner(anchor);
                 return proxy == null ? dialog.ShowDialog() == true : dialog.ShowDialog(proxy) == true;
             }
@@ -118,7 +120,48 @@ namespace IccCeDictation.Views
                     try { proxy.Close(); }
                     catch (Exception) { /* 关窗失败不影响结果 */ }
                 }
+
+                if (restoreHost) EnableWindow(host, true);
+                if (restoreAnchor) anchor.IsEnabled = true;
             }
+        }
+
+        /// <summary>把对话框挂到 <paramref name="anchor"/> 所在的那个顶层窗口上。</summary>
+        public static void Attach(Window dialog, Visual anchor)
+        {
+            Attach(dialog, anchor, true, false);
+        }
+
+        public static void Attach(Window dialog, Visual anchor, bool topmost, bool reassertOnDeactivate)
+        {
+            if (dialog == null) return;
+
+            var hwnd = HandleOf(anchor);
+            if (hwnd != IntPtr.Zero)
+            {
+                AttachToHandle(dialog, hwnd);
+                KeepAbove(dialog, topmost, reassertOnDeactivate);
+                return;
+            }
+
+            // 面板还没上屏（自测里直接构造）时退回宿主主窗口
+            try
+            {
+                var owner = Application.Current == null ? null : Application.Current.MainWindow;
+                if (owner != null && !ReferenceEquals(owner, dialog) && owner.IsVisible)
+                {
+                    dialog.Owner = owner;
+                    KeepAbove(dialog, topmost, reassertOnDeactivate);
+                    return;
+                }
+            }
+            catch (Exception)
+            {
+                // 宿主窗口拿不到就让对话框自己居中
+            }
+
+            KeepAbove(dialog, topmost, reassertOnDeactivate);
+            dialog.WindowStartupLocation = WindowStartupLocation.CenterScreen;
         }
 
         /// <summary>窗口开了置顶开关之后，手动把它提回最上层。</summary>
@@ -127,10 +170,9 @@ namespace IccCeDictation.Views
             if (dialog != null && dialog.Topmost) PushToTop(dialog);
         }
 
-        private static void KeepAbove(Window dialog, bool keepAbove)
+        private static void KeepAbove(Window dialog, bool topmost, bool reassertOnDeactivate)
         {
-            // 置顶层是唯一不会被「宿主主界面 + 宿主浮层」压住的地方
-            if (keepAbove)
+            if (topmost)
             {
                 try { dialog.Topmost = true; }
                 catch (Exception) { /* 个别宿主不允许置顶时按普通窗口处理 */ }
@@ -138,34 +180,18 @@ namespace IccCeDictation.Views
 
             dialog.SourceInitialized += (s, e) => PushToTop(dialog);
             dialog.Activated += (s, e) => PushToTop(dialog);
-            dialog.IsVisibleChanged += (s, e) => { if (dialog.IsVisible) PushToTop(dialog); };
 
-            // 宿主会把自己的浮层重新提到最上（点工具栏、切页都会），
-            // 这里隔一会儿确认一次，保证窗口开着就一直盖在上面。
-            // 用户在大屏上主动关掉「置顶」后 PushToTop 会直接跳过，不会抢回来。
-            var timer = new DispatcherTimer(DispatcherPriority.Background)
+            // 大屏这类长窗口：被别的窗口激活后提回来一次。
+            // 只做一次补偿、不设定时器，所以不会出现两个窗口来回抢的闪烁。
+            if (reassertOnDeactivate)
             {
-                Interval = TimeSpan.FromMilliseconds(700)
-            };
-
-            timer.Tick += (s, e) =>
-            {
-                if (!dialog.IsVisible)
-                {
-                    if (!dialog.IsLoaded) timer.Stop();
-                    return;
-                }
-
-                PushToTop(dialog);
-            };
-
-            dialog.Loaded += (s, e) => timer.Start();
-            dialog.Closed += (s, e) => timer.Stop();
+                dialog.Deactivated += (s, e) => PushToTop(dialog);
+            }
         }
 
         private static void PushToTop(Window dialog)
         {
-            // 用户在大屏上主动关掉「置顶」时不要再抢回去
+            // 用户主动关掉「置顶」时不要再抢回去
             if (dialog == null || !dialog.Topmost) return;
 
             try
@@ -230,10 +256,39 @@ namespace IccCeDictation.Views
             };
 
             AttachToHandle(proxy, hwnd);
-            // 和普通对话框一样保持置顶：系统文件框是它的从属窗口，靠它一起浮在上面
-            KeepAbove(proxy, true);
             proxy.Show();
             return proxy;
+        }
+
+        /// <summary>宿主主窗口的 HWND：先问 WPF 的 MainWindow，再顺着 Popup 的 owner 往上找。</summary>
+        private static IntPtr HostHandleOf(Visual anchor)
+        {
+            try
+            {
+                var main = Application.Current == null ? null : Application.Current.MainWindow;
+                if (main != null && main.IsVisible)
+                {
+                    var handle = new WindowInteropHelper(main).Handle;
+                    if (handle != IntPtr.Zero) return handle;
+                }
+            }
+            catch (Exception)
+            {
+                // 宿主没设 MainWindow，往下走
+            }
+
+            try
+            {
+                var hwnd = HandleOf(anchor);
+                if (hwnd == IntPtr.Zero) return IntPtr.Zero;
+
+                var owner = GetWindow(hwnd, GwOwner);
+                return owner == hwnd ? IntPtr.Zero : owner;
+            }
+            catch (Exception)
+            {
+                return IntPtr.Zero;
+            }
         }
 
         /// <summary>取控件所在顶层窗口的 HWND（Popup 里就是 Popup 自己的 HWND）。</summary>
