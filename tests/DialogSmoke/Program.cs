@@ -11,9 +11,11 @@ using IccCeDictation.Views;
 namespace DialogSmoke
 {
     /// <summary>
-    /// 验证 DialogHost：插件的窗口（词库源管理 / 选择词库）必须浮在听写面板之上。
-    /// 面板在宿主的 Popup 里，所以这里照原样搭一个「宿主窗口 + Popup + 面板」的场景，
-    /// 真的把对话框显示出来，然后查 Win32 的 Owner 句柄和顶层窗口的 Z 序。
+    /// 验证 DialogHost：插件的窗口永远浮在宿主主界面之上，同时**不锁死主界面**。
+    ///
+    /// 面板在宿主的 Popup 里（那个 Popup 是 TOPMOST|TOOLWINDOW|NOACTIVATE 的浮层），
+    /// 所以这里照原样搭一个「宿主窗口 + Popup + 面板」的场景，真的把窗口显示出来，
+    /// 再查 Win32 的 Owner 句柄、Z 序，以及关掉宿主主窗口时插件窗口有没有跟着走。
     /// </summary>
     internal static class Program
     {
@@ -21,6 +23,7 @@ namespace DialogSmoke
         private const uint GwHwndNext = 2;
         private const int GwlExStyle = -20;
         private const int WsExTopmost = 0x00000008;
+        private const uint GaRootOwner = 3;
 
         [DllImport("user32.dll")]
         private static extern IntPtr GetWindow(IntPtr hWnd, uint uCmd);
@@ -33,6 +36,12 @@ namespace DialogSmoke
 
         [DllImport("user32.dll")]
         private static extern bool IsWindowEnabled(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        private static extern bool IsWindow(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetAncestor(IntPtr hWnd, uint flags);
 
         [STAThread]
         private static int Main()
@@ -60,6 +69,9 @@ namespace DialogSmoke
 
             Section("大屏（ShowFloating）不禁用宿主");
             RunFloatingScene(ref failed);
+
+            Section("大屏被压住时自己提回来");
+            RunGuardScene(ref failed);
 
             Console.WriteLine(failed == 0 ? "\n通过，失败 0 项" : "\n失败 " + failed + " 项");
             return failed;
@@ -119,7 +131,7 @@ namespace DialogSmoke
             Pump();
         }
 
-        /// <summary>大屏这类长窗口：只停用面板本身，主界面必须一直可用（老师还要用白板）。</summary>
+        /// <summary>大屏这类长窗口：**非模态**打开，主界面全程可用、能关；关掉主界面它跟着走。</summary>
         private static void RunFloatingScene(ref int failed)
         {
             var host = new Window { Width = 420, Height = 320, Left = 160, Top = 160, Topmost = true };
@@ -139,29 +151,113 @@ namespace DialogSmoke
 
             Application.Current.MainWindow = host;
             var hostHwnd = new WindowInteropHelper(host).EnsureHandle();
+            var popupHwnd = HandleOf(panel);
 
-            var dialog = new Window { Width = 240, Height = 160, Title = "大屏" };
-            var hostEnabledDuringShow = false;
-            var panelEnabledDuringShow = true;
+            var dialog = new Window { Width = 240, Height = 160, Title = "大屏", Topmost = true };
 
-            dialog.Loaded += (s, e) => Dispatcher.CurrentDispatcher.BeginInvoke(
-                new Action(() =>
-                {
-                    hostEnabledDuringShow = IsWindowEnabled(hostHwnd);
-                    panelEnabledDuringShow = panel.IsEnabled;
-                    dialog.Close();
-                }),
-                DispatcherPriority.Background);
+            // 非模态：这里应该立刻返回，而不是等窗口关掉才返回
+            DialogHost.ShowFloating(dialog, panel, true);
+            Pump();
+
+            var dialogHwnd = new WindowInteropHelper(dialog).Handle;
+
+            Check("大屏非模态打开（调用立刻返回，主界面没被模态锁住）", true, dialog.IsVisible, ref failed);
+            Check("大屏的 Win32 Owner 是宿主主窗口（不是 Popup）", hostHwnd,
+                GetWindow(dialogHwnd, GwOwner), ref failed);
+            Check("大屏期间宿主主窗口仍可用", true, IsWindowEnabled(hostHwnd), ref failed);
+            Check("大屏期间面板仍可用（主界面没被停用）", true, panel.IsEnabled, ref failed);
+            Check("大屏置顶", true, dialog.Topmost, ref failed);
+            Check("Z 序上盖住 Popup", true, IsAbove(dialogHwnd, popupHwnd), ref failed);
+
+            // 核心诉求：主界面自己提到最前（置顶 + 激活）也不能把大屏遮住
+            host.Activate();
+            Pump();
+            Check("主界面提到最前也遮不住大屏", true, IsAbove(dialogHwnd, hostHwnd), ref failed);
+
+            // 关掉主界面：插件窗口必须跟着走，不能把进程拖住
+            host.Close();
+            Pump();
+            Check("关掉主界面后大屏跟着关掉", false, IsWindow(dialogHwnd), ref failed);
+
+            popup.IsOpen = false;
+            Pump();
+        }
+
+        /// <summary>
+        /// 大屏被别的置顶窗口（宿主的浮层就是这种）压住时，守卫要把它提回来；
+        /// 只是「被压住才动」，没被压住一次都不该动。
+        /// </summary>
+        private static void RunGuardScene(ref int failed)
+        {
+            var host = new Window { Width = 300, Height = 200, Left = 40, Top = 40, Topmost = true };
+            host.Show();
+            Pump();
+
+            Application.Current.MainWindow = host;
+
+            // 不能占满屏：Popup 和面板要能显示出来
+            var panel = new Border { Width = 120, Height = 80, Background = Brushes.White };
+            var popup = new Popup
+            {
+                Child = panel,
+                StaysOpen = true,
+                PlacementTarget = host,
+                Placement = PlacementMode.Bottom
+            };
+            popup.IsOpen = true;
+            Pump();
+
+            var dialog = new Window
+            {
+                Width = 400,
+                Height = 300,
+                Left = 200,
+                Top = 200,
+                Topmost = true,
+                Title = "大屏"
+            };
 
             DialogHost.ShowFloating(dialog, panel, true);
+            Pump();
 
-            Check("大屏期间宿主主窗口仍可用", true, hostEnabledDuringShow, ref failed);
-            Check("大屏期间面板被停用（避免两边同时朗读）", false, panelEnabledDuringShow, ref failed);
-            Check("大屏置顶", true, dialog.Topmost, ref failed);
+            var dialogHwnd = new WindowInteropHelper(dialog).Handle;
+            Check("刚显示时在最上面", true, IsAbove(dialogHwnd, HandleOf(panel)), ref failed);
 
+            // 再来一个后显示的置顶大窗口，正好压住大屏中心
+            var cover = new Window { Width = 700, Height = 700, Left = 0, Top = 0, Topmost = true, Title = "挡住大屏" };
+            cover.Show();
+            Pump();
+            cover.Activate();
+            Pump();
+
+            var coverHwnd = new WindowInteropHelper(cover).Handle;
+            Check("前提：这会儿确实被压住了", false, IsAbove(dialogHwnd, coverHwnd), ref failed);
+
+            // 守卫 0.7 秒看一次，等它动手
+            PumpFor(1300);
+            Check("守卫把大屏提回最上面", true, IsAbove(dialogHwnd, coverHwnd), ref failed);
+
+            cover.Close();
+            dialog.Close();
             popup.IsOpen = false;
             host.Close();
             Pump();
+        }
+
+        /// <summary>跑一段真实的消息循环（让 DispatcherTimer 有机会跳）。</summary>
+        private static void PumpFor(int milliseconds)
+        {
+            var frame = new DispatcherFrame();
+            var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(milliseconds) };
+
+            timer.Tick += (s, e) =>
+            {
+                timer.Stop();
+                frame.Continue = false;
+            };
+
+            timer.Start();
+            Dispatcher.PushFrame(frame);
         }
 
         /// <summary>搭一个宿主窗口 + Popup + 面板，开一个对话框，检查层级。</summary>
@@ -203,7 +299,12 @@ namespace DialogSmoke
             }
 
             Console.WriteLine("  popup  hwnd = 0x" + popupHwnd.ToString("X")
-                + "，exstyle = 0x" + GetWindowLong(popupHwnd, GwlExStyle).ToString("X"));
+                + "，exstyle = 0x" + GetWindowLong(popupHwnd, GwlExStyle).ToString("X")
+                + "，rootOwner = 0x" + GetAncestor(popupHwnd, GaRootOwner).ToString("X"));
+
+            // 让 HostRootOf 认准宿主主窗口
+            Application.Current.MainWindow = host;
+            var hostHwnd = new WindowInteropHelper(host).EnsureHandle();
 
             var dialog = new Window { Width = 260, Height = 180, Title = "词库源管理" };
             DialogHost.Attach(dialog, panel);
@@ -212,7 +313,9 @@ namespace DialogSmoke
             dialog.Show();
             Pump();
 
-            Check("对话框的 Win32 Owner 就是 Popup", popupHwnd, GetWindow(dialogHwnd, GwOwner), ref failed);
+            // Owner 必须是宿主主窗口：挂在 Popup 上时，Popup 一关就把窗口带走、一弹又压住窗口
+            Check("对话框的 Win32 Owner 是宿主主窗口（不是 Popup）", hostHwnd,
+                GetWindow(dialogHwnd, GwOwner), ref failed);
             // 宿主主界面 / 浮层随时可能把自己提到最上，所以对话框无条件进置顶层，
             // 不管宿主这块是不是置顶窗口（以前只在宿主置顶时才置顶，结果就是被压住）
             Check("对话框始终置顶", true, dialog.Topmost, ref failed);

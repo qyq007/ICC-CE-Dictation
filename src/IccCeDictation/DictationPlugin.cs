@@ -97,6 +97,16 @@ namespace IccCeDictation
             if (_disposed) return;
             _disposed = true;
 
+            // 主界面退出时把自己开的窗口一起收掉（大屏是独立窗口，不关会拖着进程不走）
+            try
+            {
+                DialogHost.CloseAll();
+            }
+            catch (Exception)
+            {
+                // 退出阶段忽略
+            }
+
             try
             {
                 _speech?.Dispose();

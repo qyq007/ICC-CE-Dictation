@@ -57,11 +57,15 @@ namespace IccCeDictation.Views
         private TextBlock _cardProgress;
 
         // 控制
+        private StackPanel _controlRow;
         private PillButton _btnPlay;
         private PillButton _btnStop;
         private PillButton _btnRepeat;
         private PillButton _btnPrevious;
         private PillButton _btnNext;
+
+        // 大屏（同一次只听写开一个）
+        private BigScreenWindow _bigScreen;
 
         // 选项
         private CheckBox _chkRandom;
@@ -253,6 +257,7 @@ namespace IccCeDictation.Views
 
             // ── 控制按钮 ────────────────────────────────
             var controlRow = new StackPanel { Orientation = Orientation.Horizontal };
+            _controlRow = controlRow;
             _btnPlay = new PillButton("开始听写", TogglePlay, PillStyle.Primary, 13);
             _btnPlay.Padding = new Thickness(18, 8, 18, 8);
             _btnStop = new PillButton("停止", StopAndReset, PillStyle.Default, 12.5);
@@ -1147,18 +1152,45 @@ namespace IccCeDictation.Views
                 return;
             }
 
+            // 已经开着就别再开第二个：直接把它提到前面
+            if (_bigScreen != null)
+            {
+                if (_bigScreen.IsVisible)
+                {
+                    _bigScreen.Activate();
+                    DialogHost.Reassert(_bigScreen);
+                    Status("大屏已经打开了");
+                    return;
+                }
+
+                _bigScreen = null;
+            }
+
             // 大屏要独占语音，先把面板这边的朗读停掉（位置保留）
             StopPlayback();
 
             var window = new BigScreenWindow(_engine, _settings, _speech);
-            // 大屏要开一整节课：不禁用主窗口（老师还要用白板），只按它的「置顶」开关决定层级
+            _bigScreen = window;
+
+            window.Closed += (s, e) =>
+            {
+                if (ReferenceEquals(_bigScreen, window)) _bigScreen = null;
+
+                // 大屏用非模态打开，主界面一直活着，回来时补一次界面状态
+                if (_controlRow != null) _controlRow.IsEnabled = true;
+
+                _completed = false;
+                RenderCard(_engine.Current);
+                UpdatePlayButtons();
+                Status("已关闭大屏");
+            };
+
+            // 非模态：主界面（白板）照常可用、随时能关；窗口挂在宿主主窗口下，主界面压不住它
             DialogHost.ShowFloating(window, this, _settings.BigScreenTopmost);
 
-            // 大屏里可能翻过词、也可能在跟读模式里读完了
-            _completed = false;
-            RenderCard(_engine.Current);
-            UpdatePlayButtons();
-            Status("已关闭大屏");
+            // 面板还在，但朗读由大屏接管，避免两处同时出声
+            if (_controlRow != null) _controlRow.IsEnabled = false;
+            Status("大屏已打开（关掉大屏后回到这里）");
         }
 
         /// <summary>手动导出本轮（已报读的那几条，顺序同听写）。</summary>
