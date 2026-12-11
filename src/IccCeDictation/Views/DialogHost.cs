@@ -5,6 +5,7 @@ using System.Windows;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Threading;
+using IccCeDictation.Services;
 
 namespace IccCeDictation.Views
 {
@@ -49,6 +50,9 @@ namespace IccCeDictation.Views
 
         /// <summary>当前还开着的插件窗口，宿主退出时统一收掉。</summary>
         private static readonly List<Window> Live = new List<Window>();
+
+        /// <summary>最近一次认准的宿主顶层窗口（控件离开视觉树后还能当 Owner）。</summary>
+        private static IntPtr _hostRoot;
 
         /// <summary>宿主进程号（和插件同进程）：只有本进程的窗口压上来才去抢层级。</summary>
         private static readonly uint HostProcessId = ResolveHostProcessId();
@@ -99,6 +103,9 @@ namespace IccCeDictation.Views
 
         [DllImport("user32.dll")]
         private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
+
+        [DllImport("user32.dll")]
+        private static extern bool IsWindow(IntPtr hWnd);
 
         private static uint ResolveHostProcessId()
         {
@@ -228,6 +235,22 @@ namespace IccCeDictation.Views
             }
         }
 
+        /// <summary>把某个控件所在的顶层窗口（弹层就是 Popup 的 HWND）提到置顶层最前面。</summary>
+        public static void RaiseAbove(Visual anchor)
+        {
+            var hwnd = HandleOf(anchor);
+            if (hwnd == IntPtr.Zero) return;
+
+            try
+            {
+                SetWindowPos(hwnd, HwndTopmost, 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpNoActivate);
+            }
+            catch (Exception)
+            {
+                // 弹层已经关掉了，忽略
+            }
+        }
+
         /// <summary>关掉所有还开着的插件窗口（宿主退出时调用）。</summary>
         public static void CloseAll()
         {
@@ -306,14 +329,15 @@ namespace IccCeDictation.Views
                 catch (Exception) { /* 个别宿主不允许置顶时按普通窗口处理 */ }
             }
 
-            // 上屏/被激活时补一次：都是事件驱动，没有定时器
-            dialog.SourceInitialized += (s, e) => PushToTop(dialog);
-            dialog.Activated += (s, e) => PushToTop(dialog);
+            // 上屏/被激活时补一次：都是事件驱动，没有定时器。
+            // 注意：听写面板开着的时候不补——那时该是主界面在上面（老师刚把面板叫出来）
+            dialog.SourceInitialized += (s, e) => PushUnlessPanelOpen(dialog);
+            dialog.Activated += (s, e) => PushUnlessPanelOpen(dialog);
 
             if (reassertOnDeactivate)
             {
                 // 被别的窗口抢了激活之后提回来一次
-                dialog.Deactivated += (s, e) => PushToTop(dialog);
+                dialog.Deactivated += (s, e) => PushUnlessPanelOpen(dialog);
             }
         }
 
@@ -334,6 +358,14 @@ namespace IccCeDictation.Views
                     return;
                 }
 
+                // 老师正开着听写面板操作：这次是主界面该在上面，让一让，别把它抢回去
+                if (HostShell.PanelOpen)
+                {
+                    strikes = 0;
+                    timer.Interval = GuardFast;
+                    return;
+                }
+
                 if (!dialog.Topmost || !IsCovered(dialog))
                 {
                     strikes = 0;
@@ -341,7 +373,7 @@ namespace IccCeDictation.Views
                     return;
                 }
 
-                PushToTop(dialog);
+                PushUnlessPanelOpen(dialog);
                 strikes++;
 
                 // 宿主也在反复提自己的话，慢下来，别在屏幕上打乒乓
@@ -353,9 +385,11 @@ namespace IccCeDictation.Views
         }
 
         /// <summary>
-        /// 窗口中心点被**本进程自己的**顶层窗口占了 = 被主界面压住了，该提回来。
-        /// 别的程序的窗口（PPT 放映、浏览器全屏……）压上来就让它压着——那不是「抢窗口」，
-        /// 是老师真的切到别的软件去了，去抢反而会在屏幕上打乒乓。
+        /// 窗口被**本进程自己的**顶层窗口压住了 = 被主界面盖住，该提回来。
+        /// 采样中宫 + 四个角内缩 15% 的点：浮动栏 / 弹层常常只压住一角，
+        /// 只看中心点会漏掉，老师看到的就是"还是被挡住"。
+        /// 别的程序的窗口（PPT 放映、浏览器全屏……）压上来就让它压着——
+        /// 那不是「抢窗口」，是老师真的切到别的软件去了。
         /// </summary>
         private static bool IsCovered(Window dialog)
         {
@@ -370,23 +404,47 @@ namespace IccCeDictation.Views
                 RECT rect;
                 if (!GetWindowRect(hwnd, out rect)) return false;
 
-                var hit = WindowFromPoint(new POINT(
-                    (rect.Left + rect.Right) / 2,
-                    (rect.Top + rect.Bottom) / 2));
+                int left = rect.Left, top = rect.Top, right = rect.Right, bottom = rect.Bottom;
+                if (right - left <= 0 || bottom - top <= 0) return false;
 
-                if (hit == IntPtr.Zero) return false;
+                int dx = (right - left) * 15 / 100;
+                int dy = (bottom - top) * 15 / 100;
 
-                var root = GetAncestor(hit, GaRoot);
-                if (root == hwnd) return false;
+                var probes = new[]
+                {
+                    new POINT((left + right) / 2, (top + bottom) / 2),
+                    new POINT(left + dx, top + dy),
+                    new POINT(right - dx, top + dy),
+                    new POINT(left + dx, bottom - dy),
+                    new POINT(right - dx, bottom - dy)
+                };
 
-                uint processId;
-                GetWindowThreadProcessId(root, out processId);
-                return processId == HostProcessId;
+                for (int i = 0; i < probes.Length; i++)
+                {
+                    var hit = WindowFromPoint(probes[i]);
+                    if (hit == IntPtr.Zero) continue;
+
+                    var root = GetAncestor(hit, GaRoot);
+                    if (root == hwnd) continue;
+
+                    uint processId;
+                    GetWindowThreadProcessId(root, out processId);
+                    if (processId == HostProcessId) return true;
+                }
+
+                return false;
             }
             catch (Exception)
             {
                 return false;
             }
+        }
+
+        /// <summary>自动补层级用：老师正开着听写面板时让位，别的窗口压上来照旧提回。</summary>
+        private static void PushUnlessPanelOpen(Window dialog)
+        {
+            if (HostShell.PanelOpen) return;
+            PushToTop(dialog);
         }
 
         private static void PushToTop(Window dialog)
@@ -494,10 +552,10 @@ namespace IccCeDictation.Views
                 try
                 {
                     var rootOwner = GetAncestor(hwnd, GaRootOwner);
-                    if (rootOwner != IntPtr.Zero && rootOwner != hwnd) return rootOwner;
+                    if (rootOwner != IntPtr.Zero && rootOwner != hwnd) return Remember(rootOwner);
 
                     var root = GetAncestor(hwnd, GaRoot);
-                    if (root != IntPtr.Zero && root != hwnd) return root;
+                    if (root != IntPtr.Zero && root != hwnd) return Remember(root);
                 }
                 catch (Exception)
                 {
@@ -511,14 +569,32 @@ namespace IccCeDictation.Views
                 if (main != null && main.IsVisible)
                 {
                     var handle = new WindowInteropHelper(main).Handle;
-                    if (handle != IntPtr.Zero && handle != hwnd) return handle;
+                    if (handle != IntPtr.Zero && handle != hwnd) return Remember(handle);
                 }
             }
             catch (Exception)
             {
-                // 宿主没设 MainWindow，退回面板自己的 HWND
+                // 宿主没设 MainWindow，退回缓存
             }
 
+            // 控件这会儿已经离开视觉树了（比如先把听写弹层关掉再开大屏）：用上次认准的那个
+            if (_hostRoot != IntPtr.Zero && IsWindow(_hostRoot)) return _hostRoot;
+
+            return hwnd;
+        }
+
+        /// <summary>
+        /// 先把宿主顶层窗口认下来。检测不到时靠下面的缓存兜底，
+        /// 例如「大屏打开时顺手把听写弹层关掉」——那之后面板就离开视觉树了。
+        /// </summary>
+        public static void RememberHost(Visual anchor)
+        {
+            HostRootOf(anchor);
+        }
+
+        private static IntPtr Remember(IntPtr hwnd)
+        {
+            if (hwnd != IntPtr.Zero) _hostRoot = hwnd;
             return hwnd;
         }
 

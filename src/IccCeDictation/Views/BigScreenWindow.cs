@@ -1058,7 +1058,17 @@ namespace IccCeDictation.Views
             WordBookStore.SaveSettings(_settings);
 
             if (_btnTopmost != null) _btnTopmost.SetActive(on);
-            if (on) DialogHost.Reassert(this);
+
+            if (on)
+            {
+                DialogHost.Reassert(this);
+                // 若开，宿主主窗口也退出置顶层，大屏才真的在上面
+                HostShell.LowerHostTopMost();
+            }
+            else
+            {
+                HostShell.RestoreHostTopMost();
+            }
 
             SetStatus(on ? "已置顶：不会被主界面挡住" : "已取消置顶：切到别的窗口时大屏可能被盖住");
         }
@@ -1105,6 +1115,9 @@ namespace IccCeDictation.Views
                 WindowState = WindowState.Maximized;
                 _fullscreen = true;
                 _btnFull.Text = "退出全屏";
+
+                // 全屏时整块屏都要给词格：把宿主的浮动栏收到屏幕边缘（点一下还能展开、点「听写」）
+                HostShell.CollapseChrome();
             }
             else
             {
@@ -1113,6 +1126,8 @@ namespace IccCeDictation.Views
                 ResizeMode = _prevResize;
                 WindowState = _prevState == WindowState.Maximized ? WindowState.Normal : _prevState;
                 _btnFull.Text = "全屏";
+
+                HostShell.ExpandChrome();
             }
         }
 

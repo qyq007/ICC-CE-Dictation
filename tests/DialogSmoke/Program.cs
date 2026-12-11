@@ -6,6 +6,7 @@ using System.Windows.Controls.Primitives;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Threading;
+using IccCeDictation.Services;
 using IccCeDictation.Views;
 
 namespace DialogSmoke
@@ -43,6 +44,17 @@ namespace DialogSmoke
         [DllImport("user32.dll")]
         private static extern IntPtr GetAncestor(IntPtr hWnd, uint flags);
 
+        [DllImport("user32.dll")]
+        private static extern bool SetWindowPos(IntPtr hWnd, IntPtr insertAfter,
+            int x, int y, int cx, int cy, uint flags);
+
+        /// <summary>把一个窗口直接插到置顶层最前面（比 Activate 更确定，没有异步时序）。</summary>
+        private static void RaiseTopmost(IntPtr hwnd)
+        {
+            if (hwnd == IntPtr.Zero) return;
+            SetWindowPos(hwnd, new IntPtr(-1), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010);
+        }
+
         [STAThread]
         private static int Main()
         {
@@ -72,6 +84,9 @@ namespace DialogSmoke
 
             Section("大屏被压住时自己提回来");
             RunGuardScene(ref failed);
+
+            Section("宿主外壳：置顶 / 收纳是借来的，用完要还");
+            RunShellScene(ref failed);
 
             Console.WriteLine(failed == 0 ? "\n通过，失败 0 项" : "\n失败 " + failed + " 项");
             return failed;
@@ -227,21 +242,104 @@ namespace DialogSmoke
             var cover = new Window { Width = 700, Height = 700, Left = 0, Top = 0, Topmost = true, Title = "挡住大屏" };
             cover.Show();
             Pump();
-            cover.Activate();
-            Pump();
 
+            // 直接进置顶层最前，避开 Activate 的异步时序（Activate 要等消息泵处理才生效）
             var coverHwnd = new WindowInteropHelper(cover).Handle;
+            RaiseTopmost(coverHwnd);
+            Pump();
             Check("前提：这会儿确实被压住了", false, IsAbove(dialogHwnd, coverHwnd), ref failed);
 
             // 守卫 0.7 秒看一次，等它动手
-            PumpFor(1300);
+            PumpFor(2200);
             Check("守卫把大屏提回最上面", true, IsAbove(dialogHwnd, coverHwnd), ref failed);
+
+            // 老师把听写面板叫出来了：守卫必须让位，不能把大屏又抢回面板上面
+            HostShell.PanelOpen = true;
+            RaiseTopmost(coverHwnd);
+            Pump();
+            PumpFor(2200);
+            Check("面板开着时大屏不抢层级", false, IsAbove(dialogHwnd, coverHwnd), ref failed);
+
+            // 面板关掉，守卫继续干活
+            HostShell.PanelOpen = false;
+            PumpFor(2200);
+            Check("面板关掉后守卫继续提层级", true, IsAbove(dialogHwnd, coverHwnd), ref failed);
 
             cover.Close();
             dialog.Close();
             popup.IsOpen = false;
             host.Close();
             Pump();
+        }
+
+        /// <summary>
+        /// 宿主外壳的借用逻辑：置顶借了必须还、不要重复改；浮动栏原本就收着的别乱展开。
+        /// </summary>
+        private static void RunShellScene(ref int failed)
+        {
+            var chrome = new FakeChrome { IsTopMost = true };
+            HostShell.Attach(chrome);
+
+            HostShell.LowerHostTopMost();
+            Check("大屏打开时宿主退出置顶层", false, chrome.IsTopMost, ref failed);
+            Check("改了一次就够（幂等）", 1, chrome.TopMostWrites, ref failed);
+
+            HostShell.LowerHostTopMost();
+            Check("重复调用不再动宿主", 1, chrome.TopMostWrites, ref failed);
+
+            HostShell.RestoreHostTopMost();
+            Check("关掉大屏后宿主置顶还原（PPT 模式正常）", true, chrome.IsTopMost, ref failed);
+
+            HostShell.RestoreHostTopMost();
+            Check("没借过就不乱还原", 2, chrome.TopMostWrites, ref failed);
+
+            // 原本就收纳着的浮动栏：老师自己收的，不要去展开
+            var collapsed = new FakeChrome { IsCollapsed = true, IsTopMost = true };
+            HostShell.Attach(collapsed);
+
+            HostShell.CollapseChrome();
+            Check("原本已收纳，不重复收纳", 0, collapsed.CollapseCalls, ref failed);
+
+            HostShell.ExpandChrome();
+            Check("老师自己收的，不擅自展开", true, collapsed.IsCollapsed, ref failed);
+
+            // 我们自己收起来的：关大屏时展开回去
+            var open = new FakeChrome { IsCollapsed = false, IsTopMost = true };
+            HostShell.Attach(open);
+
+            HostShell.CollapseChrome();
+            Check("全屏时收纳浮动栏", true, open.IsCollapsed, ref failed);
+
+            HostShell.ExpandChrome();
+            Check("关掉大屏后展开回去", false, open.IsCollapsed, ref failed);
+        }
+
+        private sealed class FakeChrome : IHostChrome
+        {
+            public bool IsCollapsed { get; set; }
+
+            public bool IsTopMost { get; set; }
+
+            public int CollapseCalls { get; private set; }
+
+            public int TopMostWrites { get; private set; }
+
+            public void Collapse()
+            {
+                CollapseCalls++;
+                IsCollapsed = true;
+            }
+
+            public void Expand()
+            {
+                IsCollapsed = false;
+            }
+
+            public void SetTopMost(bool topMost)
+            {
+                TopMostWrites++;
+                IsTopMost = topMost;
+            }
         }
 
         /// <summary>跑一段真实的消息循环（让 DispatcherTimer 有机会跳）。</summary>

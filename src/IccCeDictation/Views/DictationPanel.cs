@@ -6,6 +6,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Threading;
 using IccCeDictation.Models;
@@ -387,6 +388,16 @@ namespace IccCeDictation.Views
 
         private void OnLoaded(object sender, RoutedEventArgs e)
         {
+            // 面板被弹层装出来：大屏正开着的话，主界面这次是老师主动叫出来的，
+            // 就该压在大屏上面（同时让大屏的置顶守卫别把它抢回去）
+            Dispatcher.BeginInvoke(new Action(() =>
+            {
+                if (!IsInPopup()) return;
+
+                HostShell.PanelOpen = true;
+                if (_bigScreen != null && _bigScreen.IsVisible) DialogHost.RaiseAbove(this);
+            }), DispatcherPriority.Background);
+
             if (_initialized) return;
             _initialized = true;
             _ = InitializeAsync();
@@ -394,10 +405,27 @@ namespace IccCeDictation.Views
 
         private void OnUnloaded(object sender, RoutedEventArgs e)
         {
+            HostShell.PanelOpen = false;
+
             StopPlayback();
 
             // 宿主把面板收起时，抽屉也别留着，下次打开是干净的面板
             if (_sheet != null) _sheet.Close();
+        }
+
+        /// <summary>面板这次是被弹层装出来的（而不是被塞进某个常驻容器）。</summary>
+        private bool IsInPopup()
+        {
+            try
+            {
+                var source = PresentationSource.FromVisual(this) as HwndSource;
+                var root = source == null ? null : source.RootVisual;
+                return root != null && root.GetType().Name == "PopupRoot";
+            }
+            catch (Exception)
+            {
+                return false;
+            }
         }
 
         private async Task InitializeAsync()
@@ -1169,6 +1197,14 @@ namespace IccCeDictation.Views
             // 大屏要独占语音，先把面板这边的朗读停掉（位置保留）
             StopPlayback();
 
+            // 先把宿主主窗口认下来：下面要关听写弹层，关掉之后面板就离开视觉树了，
+            // 那时候再去找 Owner 就找不到了（大屏会变成没主的窗口，被主界面随便盖）
+            DialogHost.RememberHost(this);
+
+            // 大屏一出来就把听写弹层收掉：主界面不该和大屏抢同一块地方
+            // （宿主 1.8+ 才有「关弹层」的函数；1.7 只能等老师点空白处）
+            var popupClosed = HostShell.ClosePanel();
+
             var window = new BigScreenWindow(_engine, _settings, _speech);
             _bigScreen = window;
 
@@ -1179,6 +1215,12 @@ namespace IccCeDictation.Views
                 // 大屏用非模态打开，主界面一直活着，回来时补一次界面状态
                 if (_controlRow != null) _controlRow.IsEnabled = true;
 
+                // 大屏全屏时把浮动栏收到了屏幕边缘，关窗时展开回去
+                HostShell.ExpandChrome();
+
+                // 主窗口的置顶状态还回去（PPT 模式还要靠它盖住放映窗口）
+                HostShell.RestoreHostTopMost();
+
                 _completed = false;
                 RenderCard(_engine.Current);
                 UpdatePlayButtons();
@@ -1188,9 +1230,13 @@ namespace IccCeDictation.Views
             // 非模态：主界面（白板）照常可用、随时能关；窗口挂在宿主主窗口下，主界面压不住它
             DialogHost.ShowFloating(window, this, _settings.BigScreenTopmost);
 
+            // 再补一层：让宿主主窗口临时退出置顶层。它是 TOPMOST 的时候，
+            // 光靠"大屏也置顶"永远是谁后激活谁在上（这就是改了 Owner 也还被挡住的原因）
+            if (_settings.BigScreenTopmost) HostShell.LowerHostTopMost();
+
             // 面板还在，但朗读由大屏接管，避免两处同时出声
             if (_controlRow != null) _controlRow.IsEnabled = false;
-            Status("大屏已打开（关掉大屏后回到这里）");
+            Status(popupClosed ? "大屏已打开（关掉大屏后回到这里）" : "大屏已打开，点一下面板外面就能收起面板");
         }
 
         /// <summary>手动导出本轮（已报读的那几条，顺序同听写）。</summary>

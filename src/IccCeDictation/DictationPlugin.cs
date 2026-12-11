@@ -76,8 +76,24 @@ namespace IccCeDictation
                     if (button != null)
                         button.ApplyOrientation(orientation == Orientation.Vertical);
                 },
-                PopupContentFactory = CreatePopupContent
+                PopupContentFactory = CreatePopupContent,
+#if NET10_0_OR_GREATER
+                // 宿主 1.8+ 才有的能力：拿到「开/关弹层」的函数，大屏一打开就能把弹层收掉
+                BindPopupController = HostShell.BindPopupController,
+                PopupStateChanged = open => HostShell.PanelOpen = open
+#endif
             });
+
+            // 浮动栏的收纳 / 展开（大屏全屏时把浮动栏让到屏幕边缘）
+            try
+            {
+                var windows = host.GetService<IWindowService>();
+                if (windows != null) HostShell.Attach(new WindowChromeAdapter(windows));
+            }
+            catch (Exception ex)
+            {
+                LogError("宿主窗口服务不可用，大屏全屏时不会自动收纳浮动栏", ex);
+            }
 
             Log("已注册工具栏项 " + ToolbarItemId);
         }
@@ -161,6 +177,27 @@ namespace IccCeDictation
         }
 
         #endregion
+
+        /// <summary>把宿主的 <see cref="IWindowService"/> 包成视图层认识的小接口（SDK 类型只留在入口类）。</summary>
+        private sealed class WindowChromeAdapter : IHostChrome
+        {
+            private readonly IWindowService _windows;
+
+            public WindowChromeAdapter(IWindowService windows)
+            {
+                _windows = windows;
+            }
+
+            public bool IsCollapsed => _windows.IsCollapsed;
+
+            public void Collapse() => _windows.Collapse();
+
+            public void Expand() => _windows.Expand();
+
+            public bool IsTopMost => _windows.IsTopMost;
+
+            public void SetTopMost(bool topMost) => _windows.SetTopMost(topMost);
+        }
 
         private string ResolveConfigRoot()
         {

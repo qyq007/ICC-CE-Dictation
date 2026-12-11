@@ -25,6 +25,7 @@
   <ItemGroup>
     <Compile Include="Program.cs" />
     <Compile Include="..\..\src\IccCeDictation\Views\DialogHost.cs" Link="Views\DialogHost.cs" />
+    <Compile Include="..\..\src\IccCeDictation\Services\HostShell.cs" Link="Services\HostShell.cs" />
   </ItemGroup>
 
 </Project>
