@@ -139,6 +139,62 @@ namespace IccCeDictation.Models
         }
     }
 
+    /// <summary>
+    /// 朗读引擎：系统自带 SAPI，或者用户自己下载 / 配置的外部 TTS 程序。
+    ///
+    /// 外部引擎走「命令行 + 输出音频文件」这个最通用的约定，不绑定任何一家：
+    /// edge-tts、piper、ChatTTS、VITS、自建脚本……只要能接受文本、吐出 wav/mp3 都能接进来。
+    /// </summary>
+    public static class TtsEngines
+    {
+        /// <summary>Windows 自带 SAPI（默认，零配置）。</summary>
+        public const string System = "system";
+
+        /// <summary>外部程序：调用命令行生成音频，再由插件播放。</summary>
+        public const string External = "external";
+
+        public static readonly string[] All = { System, External };
+
+        public static readonly string[] Labels = { "系统语音（SAPI）", "外部 TTS 程序" };
+
+        public static string Normalize(string value, string fallback = System)
+        {
+            var v = (value ?? "").Trim().ToLowerInvariant();
+            switch (v)
+            {
+                case "":
+                    return fallback;
+                case "system":
+                case "sapi":
+                case "builtin":
+                case "内置":
+                case "系统":
+                case "系统语音":
+                    return System;
+                case "external":
+                case "custom":
+                case "command":
+                case "外部":
+                case "外部程序":
+                case "自定义":
+                    return External;
+                default:
+                    return fallback;
+            }
+        }
+
+        public static int IndexOf(string value)
+        {
+            var normalized = Normalize(value);
+            return normalized == External ? 1 : 0;
+        }
+
+        public static string LabelOf(string value)
+        {
+            return Labels[IndexOf(value)];
+        }
+    }
+
     /// <summary>大屏窗口的两种模式。</summary>
     public static class BigScreenModes
     {

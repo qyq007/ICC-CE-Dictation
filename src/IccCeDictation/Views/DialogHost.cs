@@ -162,6 +162,17 @@ namespace IccCeDictation.Views
         /// </summary>
         public static bool PickFile(Microsoft.Win32.OpenFileDialog dialog, FrameworkElement anchor)
         {
+            return PickCommon(dialog, anchor);
+        }
+
+        /// <summary>保存文件框，和 PickFile 一样挂在代理窗口下（否则会被主界面压住）。</summary>
+        public static bool PickSave(Microsoft.Win32.SaveFileDialog dialog, FrameworkElement anchor)
+        {
+            return PickCommon(dialog, anchor);
+        }
+
+        private static bool PickCommon(Microsoft.Win32.CommonDialog dialog, FrameworkElement anchor)
+        {
             if (dialog == null) return false;
 
             Window proxy = null;

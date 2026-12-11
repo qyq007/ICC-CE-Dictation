@@ -1,9 +1,14 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Globalization;
+using System.IO;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using System.Windows.Media;
 using System.Windows.Threading;
+using IccCeDictation.Models;
 
 namespace IccCeDictation.Services
 {
@@ -57,7 +62,47 @@ namespace IccCeDictation.Services
         private bool _started;
         private bool _disposed;
 
-        public bool IsReady => _voice != null && _initError == null;
+        // 外部 TTS：设置跟界面共享同一份，改完立刻生效，不用重启插件
+        private DictationSettings _settings;
+        private Process _externalProcess;
+        private MediaPlayer _player;
+
+        /// <summary>接上设置对象（面板、大屏共用同一份）。为空时一律走系统语音。</summary>
+        public void Attach(DictationSettings settings)
+        {
+            _settings = settings;
+        }
+
+        public bool IsReady => IsExternal || (_voice != null && _initError == null);
+
+        /// <summary>当前是不是走「外部 TTS 程序」这条路。</summary>
+        public bool IsExternal
+        {
+            get
+            {
+                var settings = _settings;
+                return settings != null
+                    && TtsEngines.Normalize(settings.TtsEngine) == TtsEngines.External
+                    && !string.IsNullOrWhiteSpace(settings.TtsCommand);
+            }
+        }
+
+        /// <summary>界面上显示的当前引擎。</summary>
+        public string EngineLabel
+        {
+            get
+            {
+                if (!IsExternal) return "系统语音（SAPI）";
+                try
+                {
+                    return "外部 TTS：" + Path.GetFileName(_settings.TtsCommand);
+                }
+                catch (Exception)
+                {
+                    return "外部 TTS";
+                }
+            }
+        }
 
         public string LastError => _initError == null ? null : _initError.Message;
 
@@ -97,6 +142,13 @@ namespace IccCeDictation.Services
             if (string.IsNullOrWhiteSpace(text)) return;
 
             EnsureInitialized();
+
+            if (IsExternal)
+            {
+                await SpeakExternalAsync(text, preferredVoice, rate, volume, ct).ConfigureAwait(false);
+                return;
+            }
+
             if (!IsReady)
                 throw new InvalidOperationException(LastError ?? "本地语音引擎不可用");
 
@@ -163,9 +215,288 @@ namespace IccCeDictation.Services
             }
         }
 
+        #region 外部 TTS 程序
+
+        /// <summary>
+        /// 通用外部 TTS：执行用户的命令，命令把文本合成到 <c>{out}</c> 指定的音频文件，
+        /// 插件再用 WPF 的 MediaPlayer 播出来。对引擎没有任何要求，
+        /// edge-tts / piper / VITS / ChatTTS / 自建脚本……只要能吐 wav / mp3 就行。
+        /// </summary>
+        private async Task SpeakExternalAsync(string text, string voice, int rate, int volume, CancellationToken ct)
+        {
+            var settings = _settings;
+            var lang = TextLineParser.ContainsChinese(text) ? "zh-CN" : "en-US";
+            var voiceName = string.IsNullOrWhiteSpace(voice) ? DefaultVoice(lang) : voice.Trim();
+
+            var ext = string.IsNullOrWhiteSpace(settings.TtsOutputExt) ? "mp3" : settings.TtsOutputExt.Trim().TrimStart('.');
+            var folder = Path.Combine(Path.GetTempPath(), "icc-dictation-tts");
+            try { Directory.CreateDirectory(folder); } catch (Exception) { }
+
+            var outPath = Path.Combine(folder, Guid.NewGuid().ToString("N") + "." + ext);
+            var arguments = BuildArguments(settings.TtsArguments, text, voiceName, rate, volume, lang, outPath);
+            var stderr = new StringBuilder();
+            var stdout = new StringBuilder();
+
+            using (var process = new Process())
+            {
+                process.StartInfo = new ProcessStartInfo
+                {
+                    FileName = settings.TtsCommand,
+                    Arguments = arguments,
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    RedirectStandardError = true,
+                    RedirectStandardOutput = true,
+                    StandardErrorEncoding = Encoding.UTF8,
+                    StandardOutputEncoding = Encoding.UTF8
+                };
+
+                process.ErrorDataReceived += (s, e) => { if (e.Data != null) Append(stderr, e.Data); };
+                process.OutputDataReceived += (s, e) => { if (e.Data != null) Append(stdout, e.Data); };
+
+                try
+                {
+                    if (!process.Start())
+                        throw new InvalidOperationException("TTS 程序没有启动起来：" + settings.TtsCommand);
+                }
+                catch (System.ComponentModel.Win32Exception ex)
+                {
+                    throw new InvalidOperationException(
+                        "启动 TTS 程序失败（" + settings.TtsCommand + "）：" + ex.Message, ex);
+                }
+
+                process.BeginErrorReadLine();
+                process.BeginOutputReadLine();
+                _externalProcess = process;
+
+                var timeout = TimeSpan.FromSeconds(Math.Max(5, settings.TtsTimeoutSeconds));
+                var watch = Stopwatch.StartNew();
+
+                try
+                {
+                    while (!process.WaitForExit(60))
+                    {
+                        ct.ThrowIfCancellationRequested();
+
+                        if (watch.Elapsed > timeout)
+                        {
+                            KillExternal();
+                            throw new InvalidOperationException(
+                                "TTS 程序超过 " + (int)timeout.TotalSeconds + " 秒没有返回（在线语音太慢可以把超时调大）");
+                        }
+                    }
+
+                    // 让异步读管道把最后的输出收干净
+                    process.WaitForExit();
+                }
+                catch (OperationCanceledException)
+                {
+                    KillExternal();
+                    throw;
+                }
+                finally
+                {
+                    _externalProcess = null;
+                }
+
+                if (process.ExitCode != 0)
+                {
+                    var detail = FirstLine(stderr) ?? FirstLine(stdout) ?? "";
+                    TryDelete(outPath);
+                    throw new InvalidOperationException("TTS 程序返回错误（退出码 " + process.ExitCode + "）"
+                        + (detail.Length > 0 ? "：" + detail : ""));
+                }
+            }
+
+            if (!File.Exists(outPath) || new FileInfo(outPath).Length == 0)
+            {
+                var detail = FirstLine(stderr) ?? "";
+                TryDelete(outPath);
+                throw new InvalidOperationException("TTS 没有生成音频"
+                    + (detail.Length > 0 ? "：" + detail : "（检查参数模板里的 {out} 有没有写对、扩展名对不对）"));
+            }
+
+            try
+            {
+                var playback = PlayAudioAsync(outPath, volume, ct);
+
+                // MediaEnded 万一来不了（驱动异常 / 文件被占用），别把整节课挂在这儿
+                var guard = Task.Delay(TimeSpan.FromSeconds(120), ct);
+                if (await Task.WhenAny(playback, guard).ConfigureAwait(false) != playback)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    try { _dispatcher.InvokeAsync(new Action(StopPlayer)); } catch (Exception) { }
+                    throw new InvalidOperationException("音频播放超时（120 秒），已停止");
+                }
+
+                await playback.ConfigureAwait(false);
+            }
+            finally
+            {
+                TryDelete(outPath);
+            }
+        }
+
+        /// <summary>把模板里的占位符填成真正的命令行参数。</summary>
+        private static string BuildArguments(string template, string text, string voice, int rate, int volume,
+            string lang, string outPath)
+        {
+            var t = string.IsNullOrWhiteSpace(template)
+                ? "--voice {voice} --text {text} --write-media {out}"
+                : template;
+
+            var ratePct = (rate >= 0 ? "+" : "") + (rate * 10) + "%";
+
+            return t
+                .Replace("{text}", Quote(text))
+                .Replace("{voice}", voice.IndexOf(' ') >= 0 ? Quote(voice) : voice)
+                .Replace("{out}", Quote(outPath))
+                .Replace("{ratePct}", ratePct)
+                .Replace("{rate}", rate.ToString(CultureInfo.InvariantCulture))
+                .Replace("{volume}", Math.Max(0, Math.Min(100, volume)).ToString(CultureInfo.InvariantCulture))
+                .Replace("{lang}", lang);
+        }
+
+        private static string Quote(string value)
+        {
+            var clean = (value ?? "").Replace("\r", " ").Replace("\n", " ").Trim();
+            return "\"" + clean.Replace("\"", "\\\"") + "\"";
+        }
+
+        private static string DefaultVoice(string lang)
+        {
+            return lang == "zh-CN" ? "zh-CN-XiaoxiaoNeural" : "en-US-AriaNeural";
+        }
+
+        private static void Append(StringBuilder buffer, string line)
+        {
+            lock (buffer) buffer.AppendLine(line);
+        }
+
+        private static string FirstLine(StringBuilder buffer)
+        {
+            if (buffer == null) return null;
+
+            string text;
+            lock (buffer) text = buffer.ToString();
+
+            foreach (var line in text.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
+            {
+                var trimmed = line.Trim();
+                if (trimmed.Length > 0) return trimmed.Length > 200 ? trimmed.Substring(0, 200) : trimmed;
+            }
+            return null;
+        }
+
+        private static void TryDelete(string path)
+        {
+            try { if (File.Exists(path)) File.Delete(path); }
+            catch (Exception) { /* 临时文件删不掉不影响朗读 */ }
+        }
+
+        /// <summary>播音频：MediaPlayer 必须在有消息泵的 STA 线程上建，所以走语音线程的 Dispatcher。</summary>
+        private Task PlayAudioAsync(string path, int volume, CancellationToken ct)
+        {
+            var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            if (_dispatcher == null)
+            {
+                tcs.TrySetException(new InvalidOperationException("语音线程还没起来"));
+                return tcs.Task;
+            }
+
+            _dispatcher.InvokeAsync(new Action(() =>
+            {
+                try
+                {
+                    var player = new MediaPlayer
+                    {
+                        Volume = Math.Max(0, Math.Min(100, volume)) / 100.0
+                    };
+
+                    _player = player;
+
+                    player.MediaEnded += (s, e) =>
+                    {
+                        StopPlayer();
+                        tcs.TrySetResult(true);
+                    };
+
+                    player.MediaFailed += (s, e) =>
+                    {
+                        var message = e.ErrorException == null ? "音频格式不受支持" : e.ErrorException.Message;
+                        StopPlayer();
+                        tcs.TrySetException(new InvalidOperationException("播放 TTS 音频失败：" + message));
+                    };
+
+                    player.Open(new Uri(path, UriKind.Absolute));
+                    player.Play();
+                }
+                catch (Exception ex)
+                {
+                    StopPlayer();
+                    tcs.TrySetException(ex);
+                }
+            }));
+
+            using (ct.Register(() =>
+            {
+                try { _dispatcher.InvokeAsync(new Action(StopPlayer)); } catch (Exception) { }
+                tcs.TrySetCanceled();
+            }))
+            {
+                return tcs.Task;
+            }
+        }
+
+        private void StopPlayer()
+        {
+            try
+            {
+                var player = _player;
+                _player = null;
+                if (player != null)
+                {
+                    player.Stop();
+                    player.Close();
+                }
+            }
+            catch (Exception)
+            {
+                // 停止失败不影响下一次朗读
+            }
+        }
+
+        private void KillExternal()
+        {
+            var process = _externalProcess;
+            if (process == null) return;
+
+            try
+            {
+                if (!process.HasExited) process.Kill(true);
+            }
+            catch (Exception)
+            {
+                // 进程已经退出 / 没有权限，忽略
+            }
+        }
+
+        #endregion
+
         /// <summary>立即打断当前朗读。</summary>
         public void Stop()
         {
+            KillExternal();
+            try
+            {
+                if (_dispatcher != null) _dispatcher.InvokeAsync(new Action(StopPlayer));
+            }
+            catch (Exception)
+            {
+                // 忽略
+            }
+
             if (_voice == null || _dispatcher == null) return;
             try
             {
@@ -269,8 +600,8 @@ namespace IccCeDictation.Services
                 _ready.Set();
             }
 
-            if (_initError == null)
-                Dispatcher.Run();
+            // 系统语音不可用也要让消息泵跑起来：外部 TTS 的音频播放同样依赖这条 Dispatcher
+            Dispatcher.Run();
         }
 
         private List<VoiceInfo> LoadVoices()
@@ -355,7 +686,8 @@ namespace IccCeDictation.Services
 
             try
             {
-                Stop();
+                KillExternal();
+                if (_dispatcher != null) _dispatcher.Invoke(new Action(StopPlayer));
                 _dispatcher?.InvokeShutdown();
             }
             catch (Exception)

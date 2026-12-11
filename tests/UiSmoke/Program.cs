@@ -96,6 +96,9 @@ namespace UiSmoke
             // 7.5) 源管理 / 选词库改成面板内抽屉：不再新开窗口，宿主压不到
             TestSheetRouting(settings, speech, outDir);
 
+            // 7.6) 外部 TTS：真的去跑命令行，错误要能原样报出来
+            TestExternalTts(settings, speech);
+
             // 8) 大屏：跟读 / 准备两种模式
             RenderBigScreen(settings, speech, outDir);
 
@@ -406,6 +409,53 @@ namespace UiSmoke
         }
 
         /// <summary>
+        /// 外部 TTS 真的会去跑命令行：这里用一个必然失败的命令，确认
+        /// ① 走的是外部程序而不是 SAPI；② 退出码 / 错误信息能原样带回给老师。
+        /// </summary>
+        private static void TestExternalTts(DictationSettings settings, SpeechService speech)
+        {
+            var engine = settings.TtsEngine;
+            var command = settings.TtsCommand;
+            var arguments = settings.TtsArguments;
+            var ext = settings.TtsOutputExt;
+            var timeout = settings.TtsTimeoutSeconds;
+
+            try
+            {
+                settings.TtsEngine = TtsEngines.External;
+                settings.TtsCommand = "cmd.exe";
+                settings.TtsArguments = "/c exit 3";
+                settings.TtsOutputExt = "wav";
+                settings.TtsTimeoutSeconds = 15;
+                speech.Attach(settings);
+
+                Check("引擎标签显示外部程序", true, speech.EngineLabel.Contains("cmd.exe"));
+
+                string message = null;
+                try
+                {
+                    speech.SpeakAsync("hello", "", 0, 100, CancellationToken.None).GetAwaiter().GetResult();
+                }
+                catch (Exception ex)
+                {
+                    message = ex.Message;
+                }
+
+                Check("外部程序非零退出码会报错", true,
+                    message != null && message.Contains("退出码 3"));
+            }
+            finally
+            {
+                settings.TtsEngine = engine;
+                settings.TtsCommand = command;
+                settings.TtsArguments = arguments;
+                settings.TtsOutputExt = ext;
+                settings.TtsTimeoutSeconds = timeout;
+                speech.Attach(settings);
+            }
+        }
+
+        /// <summary>
         /// 源管理 / 选词库现在是面板内的抽屉（PanelSheet），不是顶层窗口。
         /// 这条用例确认：点按钮后抽屉在面板里展开、内容是那一块界面、关掉能收起，
         /// 以及内嵌模式的「完成」事件能把选择结果带回来。
@@ -462,6 +512,26 @@ namespace UiSmoke
 
                 sheet.Close();
                 Check("选词库关闭后抽屉收起", false, sheet.IsOpen);
+
+                // TTS 引擎抽屉：外部程序那一套配置（路径 / 参数模板 / 格式 / 超时 / 导入导出）
+                settings.TtsEngine = TtsEngines.External;
+                settings.TtsCommand = "edge-tts";
+                settings.TtsArguments = "--voice {voice} --text {text} --write-media {out}";
+
+                Invoke(panel, "OpenTtsSheet");
+                host.UpdateLayout();
+
+                Check("TTS 引擎在面板内打开", true, sheet.IsOpen);
+                Check("抽屉里有程序输入框", true, FindDescendant<TextBox>(sheet) != null);
+                Check("抽屉里有引擎下拉", true, FindDescendant<ComboBox>(sheet) != null);
+
+                RenderElement(host, 496, 620, Path.Combine(outDir, "panel-9-tts.png"));
+
+                sheet.Close();
+                Check("TTS 抽屉关闭后收起", false, sheet.IsOpen);
+
+                settings.TtsEngine = TtsEngines.System;
+                settings.TtsCommand = "";
 
                 // 内嵌模式的结果回传：选中 → true，取消 → false
                 var picker = new BookPickerWindow(books, books[1]);
@@ -867,6 +937,28 @@ namespace UiSmoke
 
                 RenderWindow(follow, 1180, 720, Path.Combine(outDir, "bigscreen-follow.png"));
                 follow.Close();
+
+                // 全屏：顶栏让位，屏幕最下方（原任务栏位置）浮出控制条，带「退出全屏」「关闭」
+                var full = new BigScreenWindow(engine, settings, speech);
+                Invoke(full, "ToggleFullscreen");
+
+                var fullBar = (UIElement)GetField(full, "_bar");
+                var fullDock = (Border)GetField(full, "_dock");
+                var fullStatus = (UIElement)GetField(full, "_status");
+                var dockPlay = (PillButton)GetField(full, "_dockPlay");
+
+                Check("全屏-顶栏让位", Visibility.Collapsed, fullBar.Visibility);
+                Check("全屏-底部控制条出现", Visibility.Visible, fullDock.Visibility);
+                Check("全屏-状态栏让位", Visibility.Collapsed, fullStatus.Visibility);
+                Check("全屏-控制条有播放按钮", "开始跟读", dockPlay.Text);
+                Check("全屏-控制条在屏幕底边", VerticalAlignment.Bottom, fullDock.VerticalAlignment);
+
+                RenderWindow(full, 1600, 900, Path.Combine(outDir, "bigscreen-fullscreen.png"));
+
+                Invoke(full, "ToggleFullscreen");
+                Check("退出全屏-顶栏回来", Visibility.Visible, fullBar.Visibility);
+                Check("退出全屏-控制条收起", Visibility.Collapsed, fullDock.Visibility);
+                full.Close();
 
                 // 准备模式：整屏网格分页
                 settings.BigScreenMode = BigScreenModes.Prepare;

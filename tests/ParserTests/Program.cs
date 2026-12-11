@@ -973,6 +973,41 @@ namespace ParserTests
             Check("跟读遍数上限 3", 3, settings.FollowRepeatCount);
             Check("跟读间隔下限 1", 1, settings.FollowIntervalSeconds);
             Check("默认自动导出", true, new DictationSettings().AutoExport);
+
+            // TTS 通用配置：别名归一化、脏数据清洗、导入导出
+            Check("TTS 别名-外部程序", TtsEngines.External, TtsEngines.Normalize("外部程序"));
+            Check("TTS 别名-系统", TtsEngines.System, TtsEngines.Normalize("sapi"));
+            Check("TTS 默认系统语音", TtsEngines.System, TtsEngines.Normalize(""));
+
+            var tts = new DictationSettings
+            {
+                TtsEngine = "外部",
+                TtsCommand = "  edge-tts  ",
+                TtsOutputExt = ".MP3",
+                TtsTimeoutSeconds = 1,
+                TtsArguments = ""
+            };
+            tts.Normalize();
+            Check("TTS 引擎归一化", TtsEngines.External, tts.TtsEngine);
+            Check("TTS 命令去空格", "edge-tts", tts.TtsCommand);
+            Check("TTS 扩展名去点并小写", "mp3", tts.TtsOutputExt);
+            Check("TTS 超时下限", 5, tts.TtsTimeoutSeconds);
+            Check("TTS 空模板补默认", true, tts.TtsArguments.Contains("{out}"));
+
+            var profile = TtsProfile.From(tts);
+            Check("导出带引擎", TtsEngines.External, profile.Engine);
+            Check("导出带程序", "edge-tts", profile.Command);
+
+            var imported = new DictationSettings();
+            profile.ApplyTo(imported);
+            Check("导入后引擎一致", TtsEngines.External, imported.TtsEngine);
+            Check("导入后程序一致", "edge-tts", imported.TtsCommand);
+            Check("导入后模板一致", tts.TtsArguments, imported.TtsArguments);
+
+            var empty = new TtsProfile { Engine = TtsEngines.External, Command = "  " };
+            var fallback = new DictationSettings();
+            empty.ApplyTo(fallback);
+            Check("外部引擎没填程序时退回系统语音", TtsEngines.System, fallback.TtsEngine);
         }
 
         #endregion

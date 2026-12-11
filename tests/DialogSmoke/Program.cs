@@ -39,6 +39,9 @@ namespace DialogSmoke
         private static extern bool IsWindowEnabled(IntPtr hWnd);
 
         [DllImport("user32.dll")]
+        private static extern bool IsWindowVisible(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
         private static extern bool IsWindow(IntPtr hWnd);
 
         [DllImport("user32.dll")]
@@ -87,6 +90,9 @@ namespace DialogSmoke
 
             Section("宿主外壳：置顶 / 收纳是借来的，用完要还");
             RunShellScene(ref failed);
+
+            Section("旧宿主没有关弹层的 API：直接藏窗口再放回来");
+            RunPopupFallbackScene(ref failed);
 
             Console.WriteLine(failed == 0 ? "\n通过，失败 0 项" : "\n失败 " + failed + " 项");
             return failed;
@@ -340,6 +346,50 @@ namespace DialogSmoke
                 TopMostWrites++;
                 IsTopMost = topMost;
             }
+        }
+
+        /// <summary>
+        /// 旧宿主（1.7.x）没有 BindPopupController：大屏打开时靠直接隐藏弹层窗口来「收起面板」，
+        /// 关掉大屏后再放回来。这里用真实的 Popup 窗口验证这条路走得通。
+        /// </summary>
+        private static void RunPopupFallbackScene(ref int failed)
+        {
+            var host = new Window { Width = 420, Height = 320, Left = 160, Top = 160, Topmost = true };
+            var panel = new Border { Width = 300, Height = 200, Background = Brushes.White };
+            var popup = new Popup
+            {
+                Child = panel,
+                StaysOpen = true,
+                PlacementTarget = host,
+                Placement = PlacementMode.Center
+            };
+
+            host.Show();
+            Pump();
+            popup.IsOpen = true;
+            Pump();
+
+            var source = PresentationSource.FromVisual(panel) as HwndSource;
+            var popupHwnd = source == null ? IntPtr.Zero : source.Handle;
+            Check("弹层窗口有句柄", true, popupHwnd != IntPtr.Zero, ref failed);
+
+            HostShell.AttachPopupWindow(popupHwnd);
+
+            var closed = HostShell.ClosePanel();
+            Pump();
+            Check("没有宿主 API 时也能收起弹层", true, closed, ref failed);
+            Check("弹层窗口真的被藏起来了", false, IsWindowVisible(popupHwnd), ref failed);
+            Check("记下「是我们藏的」", true, HostShell.PanelHiddenByUs, ref failed);
+
+            var opened = HostShell.OpenPanel();
+            Pump();
+            Check("关掉大屏后能放回来", true, opened, ref failed);
+            Check("弹层窗口重新可见", true, IsWindowVisible(popupHwnd), ref failed);
+            Check("放回来之后不再挂标记", false, HostShell.PanelHiddenByUs, ref failed);
+
+            popup.IsOpen = false;
+            host.Close();
+            Pump();
         }
 
         /// <summary>跑一段真实的消息循环（让 DispatcherTimer 有机会跳）。</summary>

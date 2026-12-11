@@ -54,6 +54,11 @@ namespace IccCeDictation.Views
         private TextBlock _zoomText;
         private TextBlock _status;
 
+        // 全屏时的底部浮动控制条（屏幕最下方、原任务栏的位置）
+        private UIElement _bar;
+        private Border _dock;
+        private PillButton _dockPlay;
+
         // 准备模式：整屏网格分页（字号越大，一页放的格子越少）
         private readonly Grid _prepareHost = new Grid();
         private readonly Border _pageHost = new Border();
@@ -118,9 +123,9 @@ namespace IccCeDictation.Views
 
             var root = new DockPanel { LastChildFill = true };
 
-            var bar = BuildBar();
-            DockPanel.SetDock(bar, Dock.Top);
-            root.Children.Add(bar);
+            _bar = BuildBar();
+            DockPanel.SetDock(_bar, Dock.Top);
+            root.Children.Add(_bar);
 
             _status = UiKit.Label("", 12, UiKit.Muted);
             _status.Margin = new Thickness(18, 0, 18, 10);
@@ -135,7 +140,13 @@ namespace IccCeDictation.Views
             stage.Children.Add(_followHost);
             root.Children.Add(stage);
 
-            Content = root;
+            // 外层 Grid：全屏时控制条浮在词格上方、贴着屏幕底边
+            var shell = new Grid();
+            shell.Children.Add(root);
+            _dock = BuildFullscreenDock();
+            shell.Children.Add(_dock);
+
+            Content = shell;
 
             SyncFollowWidgets();
             ApplyZoom();
@@ -223,6 +234,66 @@ namespace IccCeDictation.Views
                 Padding = new Thickness(14, 10, 14, 10),
                 Child = wrap
             };
+        }
+
+        /// <summary>
+        /// 全屏时屏幕最下方（原任务栏位置）浮出来的控制条。
+        /// 全屏把顶栏藏了，退出全屏和关闭必须留一个常驻入口，否则老师只能靠记快捷键。
+        /// </summary>
+        private Border BuildFullscreenDock()
+        {
+            // 教室里离得远，按钮比顶栏大一号
+            PillButton Make(string text, Action action, PillStyle style)
+            {
+                var button = new PillButton(text, action, style, 14);
+                button.Padding = new Thickness(20, 9, 20, 9);
+                button.Margin = new Thickness(0, 0, 8, 0);
+                return button;
+            }
+
+            var row = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+
+            row.Children.Add(Make("上一个", () => Step(-1), PillStyle.Default));
+            row.Children.Add(Make("下一个", () => Step(1), PillStyle.Default));
+
+            _dockPlay = Make("开始跟读", ToggleFollow, PillStyle.Primary);
+            _dockPlay.Margin = new Thickness(4, 0, 10, 0);
+            row.Children.Add(_dockPlay);
+
+            var exit = Make("退出全屏", ToggleFullscreen, PillStyle.Default);
+            exit.Margin = new Thickness(4, 0, 8, 0);
+            row.Children.Add(exit);
+
+            row.Children.Add(Make("关闭", Close, PillStyle.Danger));
+
+            var dock = new Border
+            {
+                Background = UiKit.Hex("#F8FAFD"),
+                BorderBrush = UiKit.BorderBrush,
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(14),
+                Padding = new Thickness(12, 8, 12, 8),
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Bottom,
+                Margin = new Thickness(0, 0, 0, 18),
+                Visibility = Visibility.Collapsed,
+                Child = row
+            };
+
+            dock.Effect = new System.Windows.Media.Effects.DropShadowEffect
+            {
+                BlurRadius = 18,
+                ShadowDepth = 3,
+                Direction = 270,
+                Opacity = 0.18,
+                Color = Colors.Black
+            };
+
+            return dock;
         }
 
         #endregion
@@ -1116,6 +1187,12 @@ namespace IccCeDictation.Views
                 _fullscreen = true;
                 _btnFull.Text = "退出全屏";
 
+                // 顶栏让位给词格，改成屏幕最下方那根浮动控制条（有「退出全屏」「关闭」）
+                if (_bar != null) _bar.Visibility = Visibility.Collapsed;
+                if (_status != null) _status.Visibility = Visibility.Collapsed;
+                if (_dock != null) _dock.Visibility = Visibility.Visible;
+                UpdatePlayLabel();
+
                 // 全屏时整块屏都要给词格：把宿主的浮动栏收到屏幕边缘（点一下还能展开、点「听写」）
                 HostShell.CollapseChrome();
             }
@@ -1126,6 +1203,10 @@ namespace IccCeDictation.Views
                 ResizeMode = _prevResize;
                 WindowState = _prevState == WindowState.Maximized ? WindowState.Normal : _prevState;
                 _btnFull.Text = "全屏";
+
+                if (_bar != null) _bar.Visibility = Visibility.Visible;
+                if (_status != null) _status.Visibility = Visibility.Visible;
+                if (_dock != null) _dock.Visibility = Visibility.Collapsed;
 
                 HostShell.ExpandChrome();
             }
@@ -1260,12 +1341,14 @@ namespace IccCeDictation.Views
         /// <summary>「开始跟读 / 暂停」在准备模式下是「朗读」。</summary>
         private void UpdatePlayLabel()
         {
-            if (_btnPlay == null) return;
-
+            string text;
             if (BigScreenModes.Normalize(_settings.BigScreenMode) != BigScreenModes.Follow)
-                _btnPlay.Text = "朗读";
+                text = "朗读";
             else
-                _btnPlay.Text = _following ? "暂停" : "开始跟读";
+                text = _following ? "暂停" : "开始跟读";
+
+            if (_btnPlay != null) _btnPlay.Text = text;
+            if (_dockPlay != null) _dockPlay.Text = text;
         }
 
         private void SetStatus(string text, bool isError = false)

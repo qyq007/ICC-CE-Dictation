@@ -78,6 +78,34 @@ namespace IccCeDictation.Models
         /// <summary>英文语音。</summary>
         public string VoiceEnglish { get; set; } = "";
 
+        #region TTS 引擎（通用格式）
+
+        /// <summary>
+        /// 朗读引擎：<c>system</c> = Windows 自带 SAPI；<c>external</c> = 用户配置的外部 TTS 程序。
+        /// </summary>
+        public string TtsEngine { get; set; } = TtsEngines.System;
+
+        /// <summary>
+        /// 外部 TTS 的可执行文件（完整路径，或 PATH 里的命令名，如 <c>edge-tts</c>、<c>piper.exe</c>）。
+        /// </summary>
+        public string TtsCommand { get; set; } = "";
+
+        /// <summary>
+        /// 参数模板。可用占位符：
+        /// <c>{text}</c> 要读的文本（已带引号）、<c>{voice}</c> 语音名、<c>{out}</c> 输出音频路径（已带引号）、
+        /// <c>{rate}</c> 语速 -10~10、<c>{ratePct}</c> 语速百分比（+30% 这种）、<c>{volume}</c> 音量 0~100、
+        /// <c>{lang}</c> zh-CN / en-US。
+        /// </summary>
+        public string TtsArguments { get; set; } = "--voice {voice} --text {text} --write-media {out}";
+
+        /// <summary>外部程序输出的音频扩展名（mp3 / wav / m4a …），决定临时文件的写法。</summary>
+        public string TtsOutputExt { get; set; } = "mp3";
+
+        /// <summary>外部程序最长等多久（秒）。在线 TTS 慢的话可以调大。</summary>
+        public int TtsTimeoutSeconds { get; set; } = 60;
+
+        #endregion
+
         /// <summary>一轮听写结束后，按实际报读顺序自动导出 txt。</summary>
         public bool AutoExport { get; set; } = true;
 
@@ -145,6 +173,18 @@ namespace IccCeDictation.Models
             if (FollowRepeatCount > 3) FollowRepeatCount = 3;
             if (FollowIntervalSeconds < 1) FollowIntervalSeconds = 1;
             if (FollowIntervalSeconds > 60) FollowIntervalSeconds = 60;
+
+            // TTS 引擎：外部程序的配置可能是从别人的机器导进来的，做一遍温和的清洗
+            TtsEngine = TtsEngines.Normalize(TtsEngine);
+            TtsCommand = (TtsCommand ?? "").Trim();
+            if (string.IsNullOrWhiteSpace(TtsArguments))
+                TtsArguments = "--voice {voice} --text {text} --write-media {out}";
+
+            TtsOutputExt = (TtsOutputExt ?? "").Trim().TrimStart('.').ToLowerInvariant();
+            if (TtsOutputExt.Length == 0) TtsOutputExt = "mp3";
+            if (TtsOutputExt.Length > 8) TtsOutputExt = "mp3";
+            if (TtsTimeoutSeconds < 5) TtsTimeoutSeconds = 5;
+            if (TtsTimeoutSeconds > 600) TtsTimeoutSeconds = 600;
         }
 
         /// <summary>兼容旧配置：没有源、也没有本地文件时，指向内置示例词库。</summary>

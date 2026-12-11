@@ -1,4 +1,5 @@
 using System;
+using System.Runtime.InteropServices;
 
 namespace IccCeDictation.Services
 {
@@ -41,6 +42,22 @@ namespace IccCeDictation.Services
         private static bool _collapsedByUs;
         private static bool _topMostLowered;
 
+        // 弹层窗口句柄：宿主 1.7.x 没有 BindPopupController，靠它兜底把弹层藏起来
+        private static IntPtr _popupHwnd;
+        private static bool _popupHiddenByUs;
+
+        private const int SwHide = 0;
+        private const int SwShow = 5;
+
+        [DllImport("user32.dll")]
+        private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+
+        [DllImport("user32.dll")]
+        private static extern bool IsWindowVisible(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        private static extern bool SetForegroundWindow(IntPtr hWnd);
+
         /// <summary>听写弹层是不是正开着（宿主通知 + 面板 Loaded/Unloaded 双路维护）。</summary>
         public static bool PanelOpen { get; set; }
 
@@ -49,28 +66,96 @@ namespace IccCeDictation.Services
             if (chrome != null) _windows = chrome;
         }
 
+        /// <summary>面板 Loaded 时把它所在的弹层窗口句柄记下来（老宿主没有关弹层的 API 时要用）。</summary>
+        public static void AttachPopupWindow(IntPtr hwnd)
+        {
+            if (hwnd != IntPtr.Zero) _popupHwnd = hwnd;
+        }
+
         /// <summary>宿主创建弹层后回调，参数是「开/关弹层」的函数。</summary>
         public static void BindPopupController(Action<bool> controller)
         {
             if (controller != null) _popup = controller;
         }
 
-        /// <summary>关掉听写弹层。返回是否真的关得掉（宿主 1.7.x 没有这个能力）。</summary>
+        /// <summary>关掉听写弹层。返回是否真的关得掉（连兜底都失败才是 false）。</summary>
         public static bool ClosePanel()
         {
             PanelOpen = false;
 
-            if (_popup == null) return false;
+            var apiOk = false;
+            if (_popup != null)
+            {
+                try
+                {
+                    _popup(false);
+                    apiOk = true;
+                }
+                catch (Exception)
+                {
+                    // 往下走兜底
+                }
+            }
+
+            if (_popupHwnd == IntPtr.Zero) return apiOk;
+
+            // 不管宿主有没有那个 API，都以「弹层窗口是不是真的看不见了」为准。
+            // 老宿主（1.7.x）没有 BindPopupController；新宿主也可能只是异步关。
+            try
+            {
+                if (!IsWindowVisible(_popupHwnd))
+                {
+                    _popupHiddenByUs = false;
+                    return true;
+                }
+
+                ShowWindow(_popupHwnd, SwHide);
+                _popupHiddenByUs = !IsWindowVisible(_popupHwnd);
+                return _popupHiddenByUs || apiOk;
+            }
+            catch (Exception)
+            {
+                return apiOk;
+            }
+        }
+
+        /// <summary>重新打开听写弹层（大屏关掉后回到面板；全屏控制条上的「听写」也用它）。</summary>
+        public static bool OpenPanel()
+        {
+            if (_popup != null)
+            {
+                try
+                {
+                    _popup(true);
+                    PanelOpen = true;
+                    return true;
+                }
+                catch (Exception)
+                {
+                    // 往下走兜底
+                }
+            }
+
+            if (_popupHwnd == IntPtr.Zero) return false;
 
             try
             {
-                _popup(false);
+                ShowWindow(_popupHwnd, SwShow);
+                SetForegroundWindow(_popupHwnd);
+                _popupHiddenByUs = false;
+                PanelOpen = true;
                 return true;
             }
             catch (Exception)
             {
                 return false;
             }
+        }
+
+        /// <summary>弹层是不是被我们藏起来的（大屏关掉时才需要恢复，用户自己收的不管）。</summary>
+        public static bool PanelHiddenByUs
+        {
+            get { return _popupHiddenByUs; }
         }
 
         /// <summary>把浮动栏收纳到屏幕边缘（大屏全屏时用）。原本就收着的记下来，别乱展开。</summary>

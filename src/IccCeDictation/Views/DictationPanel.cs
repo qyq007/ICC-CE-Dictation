@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
+using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Interop;
@@ -77,6 +78,7 @@ namespace IccCeDictation.Views
         private ComboBox _cmbPrompt;
         private ComboBox _cmbDisplay;
         private ComboBox _cmbVoice;
+        private TextBox _txtVoice;
         private Slider _sldRate;
         private TextBlock _rateText;
 
@@ -102,6 +104,7 @@ namespace IccCeDictation.Views
             _settings = settings ?? new DictationSettings();
             _settings.Normalize();
             _speech = speech ?? new SpeechService();
+            _speech.Attach(_settings);
             _sourceService = new WordBookSourceService(WordBookStore.SourcesFolder);
 
             _advanceTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(4) };
@@ -355,9 +358,20 @@ namespace IccCeDictation.Views
             var voiceLabel = UiKit.Label("语音", 12, UiKit.Muted);
             voiceLabel.Margin = new Thickness(0, 0, 6, 0);
             voiceRow.Children.Add(voiceLabel);
-            _cmbVoice = UiKit.Combo(322, OnVoiceChanged);
+
+            _cmbVoice = UiKit.Combo(248, OnVoiceChanged);
             voiceRow.Children.Add(_cmbVoice);
+
+            // 外部 TTS 时语音名由用户自己填（各家的名字互不相同，没法做成下拉）
+            _txtVoice = UiKit.Input(12.5);
+            _txtVoice.Width = 248;
+            _txtVoice.Visibility = Visibility.Collapsed;
+            _txtVoice.TextChanged += OnVoiceTextChanged;
+            _txtVoice.LostFocus += (s, e) => WordBookStore.SaveSettings(_settings);
+            voiceRow.Children.Add(_txtVoice);
+
             voiceRow.Children.Add(new PillButton("试听", TryListen, PillStyle.Default, 12));
+            voiceRow.Children.Add(new PillButton("TTS 引擎…", OpenTtsSheet, PillStyle.Default, 12));
 
             root.Children.Add(voiceRow);
 
@@ -393,6 +407,17 @@ namespace IccCeDictation.Views
             Dispatcher.BeginInvoke(new Action(() =>
             {
                 if (!IsInPopup()) return;
+
+                // 记下弹层窗口：宿主 1.7.x 没有「关弹层」的 API，大屏打开时靠它兜底收起
+                try
+                {
+                    var source = PresentationSource.FromVisual(this) as HwndSource;
+                    if (source != null) HostShell.AttachPopupWindow(source.Handle);
+                }
+                catch (Exception)
+                {
+                    // 拿不到句柄就算了
+                }
 
                 HostShell.PanelOpen = true;
                 if (_bigScreen != null && _bigScreen.IsVisible) DialogHost.RaiseAbove(this);
@@ -517,11 +542,35 @@ namespace IccCeDictation.Views
 
         private void RefreshVoices()
         {
-            var voices = _speech.GetVoices();
             var subject = _settings.GetActiveSubject();
             bool wantChinese = (subject.Language ?? "").StartsWith("zh", StringComparison.OrdinalIgnoreCase);
             string want = wantChinese ? "zh" : "en";
             string saved = wantChinese ? _settings.VoiceChinese : _settings.VoiceEnglish;
+
+            // 外部引擎：语音名是各家自己的（zh-CN-XiaoxiaoNeural / 模型文件名…），给个输入框
+            if (_speech.IsExternal)
+            {
+                _suppressEvents = true;
+                try
+                {
+                    _cmbVoice.Visibility = Visibility.Collapsed;
+                    _txtVoice.Visibility = Visibility.Visible;
+                    _txtVoice.Text = saved ?? "";
+                    _txtVoice.ToolTip = "外部 TTS 的语音名，原样传给参数模板里的 {voice}。"
+                        + "留空则用默认（中文 zh-CN-XiaoxiaoNeural / 英文 en-US-AriaNeural）。";
+                }
+                finally
+                {
+                    _suppressEvents = false;
+                }
+
+                return;
+            }
+
+            _cmbVoice.Visibility = Visibility.Visible;
+            _txtVoice.Visibility = Visibility.Collapsed;
+
+            var voices = _speech.GetVoices();
 
             _suppressEvents = true;
             try
@@ -1201,8 +1250,8 @@ namespace IccCeDictation.Views
             // 那时候再去找 Owner 就找不到了（大屏会变成没主的窗口，被主界面随便盖）
             DialogHost.RememberHost(this);
 
-            // 大屏一出来就把听写弹层收掉：主界面不该和大屏抢同一块地方
-            // （宿主 1.8+ 才有「关弹层」的函数；1.7 只能等老师点空白处）
+            // 大屏一出来就把听写弹层收掉：老师此刻要看的是整屏词格，不是这块面板
+            // （宿主 1.8+ 用 BindPopupController 关；1.7.x 没有这个 API，退化成把弹层窗口藏起来）
             var popupClosed = HostShell.ClosePanel();
 
             var window = new BigScreenWindow(_engine, _settings, _speech);
@@ -1217,6 +1266,9 @@ namespace IccCeDictation.Views
 
                 // 大屏全屏时把浮动栏收到了屏幕边缘，关窗时展开回去
                 HostShell.ExpandChrome();
+
+                // 宿主没有关弹层的 API 时，弹层是被我们「藏」起来的，关大屏要放回来
+                if (HostShell.PanelHiddenByUs) HostShell.OpenPanel();
 
                 // 主窗口的置顶状态还回去（PPT 模式还要靠它盖住放映窗口）
                 HostShell.RestoreHostTopMost();
@@ -1879,6 +1931,369 @@ namespace IccCeDictation.Views
             if (_rateText != null) _rateText.Text = _settings.Rate.ToString();
             WordBookStore.SaveSettings(_settings);
         }
+
+        private void OnVoiceTextChanged(object sender, TextChangedEventArgs e)
+        {
+            if (_suppressEvents) return;
+
+            var subject = _settings.GetActiveSubject();
+            var text = (_txtVoice.Text ?? "").Trim();
+
+            if ((subject.Language ?? "").StartsWith("zh", StringComparison.OrdinalIgnoreCase))
+                _settings.VoiceChinese = text;
+            else
+                _settings.VoiceEnglish = text;
+        }
+
+        #region TTS 引擎设置
+
+        /// <summary>
+        /// 「TTS 引擎…」抽屉：系统语音 ↔ 外部程序一键切换，外部程序怎么写都在这里配。
+        /// 配置可以导出成 json，老师之间互相传（含参数模板和语音名）。
+        /// </summary>
+        private void OpenTtsSheet()
+        {
+            // 抽屉被「返回」/ Esc 收起时补一次保存：光标可能还在某个输入框里，没触发 LostFocus
+            _sheet.Show("TTS 引擎", BuildTtsSheet(), () =>
+            {
+                WordBookStore.SaveSettings(_settings);
+                _speech.Attach(_settings);
+                RefreshVoices();
+            });
+        }
+
+        private UIElement BuildTtsSheet()
+        {
+            var stack = new StackPanel { Orientation = Orientation.Vertical };
+
+            var intro = UiKit.Label(
+                "系统语音零配置。想换更好的音色，就把下载好的 TTS 程序接进来：edge-tts、piper、ChatTTS、VITS 都行——"
+                + "只要能按命令行把文本合成成 wav / mp3 文件。", 12.5, UiKit.Muted);
+            intro.TextWrapping = TextWrapping.Wrap;
+            stack.Children.Add(intro);
+
+            // ── 引擎选择 ────────────────────────────────
+            var engineRow = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Margin = new Thickness(0, 12, 0, 0),
+                VerticalAlignment = VerticalAlignment.Center
+            };
+
+            var engineLabel = UiKit.Label("引擎", 12, UiKit.Muted);
+            engineLabel.Margin = new Thickness(0, 0, 8, 0);
+            engineRow.Children.Add(engineLabel);
+
+            var engine = UiKit.Combo(190, null);
+            foreach (var label in TtsEngines.Labels) engine.Items.Add(label);
+            engine.SelectedIndex = TtsEngines.IndexOf(_settings.TtsEngine);
+            engineRow.Children.Add(engine);
+
+            stack.Children.Add(engineRow);
+
+            // ── 外部程序配置 ─────────────────────────────
+            var external = new StackPanel { Orientation = Orientation.Vertical };
+
+            var cmdRow = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Margin = new Thickness(0, 12, 0, 0),
+                VerticalAlignment = VerticalAlignment.Center
+            };
+
+            var cmdLabel = UiKit.Label("程序", 12, UiKit.Muted);
+            cmdLabel.Margin = new Thickness(0, 0, 8, 0);
+            cmdLabel.Width = 42;
+            cmdRow.Children.Add(cmdLabel);
+
+            // 这里不用占位容器（按钮要跟输入框同一行），直接用输入框 + ToolTip
+            var command = UiKit.Input(12);
+            command.Width = 278;
+            command.Text = _settings.TtsCommand ?? "";
+            command.ToolTip = "完整路径，或 PATH 里的命令名（如 edge-tts）";
+            cmdRow.Children.Add(command);
+
+            var browse = new PillButton("浏览…", () => { }, PillStyle.Default, 12);
+            browse.Margin = new Thickness(8, 0, 0, 0);
+            cmdRow.Children.Add(browse);
+
+            external.Children.Add(cmdRow);
+
+            // 参数模板
+            var argsLabel = UiKit.Label("参数模板", 12, UiKit.Muted);
+            argsLabel.Margin = new Thickness(0, 12, 0, 5);
+
+            var arguments = UiKit.Input(12);
+            arguments.Height = 62;
+            arguments.MinHeight = 62;
+            arguments.AcceptsReturn = true;
+            arguments.TextWrapping = TextWrapping.Wrap;
+            arguments.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
+            arguments.VerticalContentAlignment = VerticalAlignment.Top;
+            arguments.Padding = new Thickness(9, 6, 9, 6);
+            arguments.Text = _settings.TtsArguments ?? "";
+            arguments.ToolTip = "占位符：{text} {voice} {out} {rate} {ratePct} {volume} {lang}";
+
+            external.Children.Add(argsLabel);
+            external.Children.Add(arguments);
+
+            var placeholders = UiKit.Label(
+                "可用占位符：{text} 文本（自带引号）、{voice} 语音名、{out} 输出音频（自带引号）、"
+                + "{rate} 语速 -10~10、{ratePct} 如 +30%、{volume} 音量 0~100、{lang} zh-CN / en-US。",
+                11.5, UiKit.Faint);
+            placeholders.Margin = new Thickness(0, 8, 0, 0);
+            placeholders.TextWrapping = TextWrapping.Wrap;
+            external.Children.Add(placeholders);
+
+            // 输出格式 / 超时
+            var formatRow = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Margin = new Thickness(0, 10, 0, 0),
+                VerticalAlignment = VerticalAlignment.Center
+            };
+
+            var extLabel = UiKit.Label("音频格式", 12, UiKit.Muted);
+            extLabel.Margin = new Thickness(0, 0, 6, 0);
+            formatRow.Children.Add(extLabel);
+
+            var outputExt = UiKit.Input(12);
+            outputExt.Width = 78;
+            outputExt.Text = _settings.TtsOutputExt ?? "mp3";
+            outputExt.ToolTip = "程序实际输出的扩展名，比如 mp3 / wav / m4a";
+            formatRow.Children.Add(outputExt);
+
+            var timeoutLabel = UiKit.Label("超时", 12, UiKit.Muted);
+            timeoutLabel.Margin = new Thickness(16, 0, 6, 0);
+            formatRow.Children.Add(timeoutLabel);
+
+            var timeout = UiKit.Input(12);
+            timeout.Width = 58;
+            timeout.Text = _settings.TtsTimeoutSeconds.ToString();
+            formatRow.Children.Add(timeout);
+
+            var timeoutUnit = UiKit.Label("秒", 12, UiKit.Muted);
+            timeoutUnit.Margin = new Thickness(6, 0, 0, 0);
+            formatRow.Children.Add(timeoutUnit);
+
+            external.Children.Add(formatRow);
+
+            var examples = UiKit.Label(
+                "例子——edge-tts：程序填 edge-tts，模板 --voice {voice} --text {text} --write-media {out}，格式 mp3。\n"
+                + "piper 从标准输入读文本、参数模板写不了管道：先写一个 run-piper.cmd 包一层，再把 .cmd 填到「程序」里。",
+                11.5, UiKit.Faint);
+            examples.Margin = new Thickness(0, 10, 0, 0);
+            examples.TextWrapping = TextWrapping.Wrap;
+            external.Children.Add(examples);
+
+            // 测试
+            var testRow = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Margin = new Thickness(0, 12, 0, 0),
+                VerticalAlignment = VerticalAlignment.Center
+            };
+
+            var testHint = UiKit.Label("", 11.5, UiKit.Muted);
+            testHint.Margin = new Thickness(10, 0, 0, 0);
+            testHint.TextWrapping = TextWrapping.Wrap;
+
+            testRow.Children.Add(new PillButton("测试朗读", () => _ = TestTtsAsync(testHint), PillStyle.Primary, 12));
+            testRow.Children.Add(testHint);
+            external.Children.Add(testRow);
+
+            stack.Children.Add(external);
+
+            // ── 导入 / 导出 ─────────────────────────────
+            stack.Children.Add(UiKit.Separator());
+
+            var ioRow = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Margin = new Thickness(0, 6, 0, 0),
+                VerticalAlignment = VerticalAlignment.Center
+            };
+
+            var ioHint = UiKit.Label("", 11.5, UiKit.Muted);
+            ioHint.Margin = new Thickness(10, 0, 0, 0);
+
+            ioRow.Children.Add(new PillButton("导出配置…", () => ExportTtsProfile(ioHint), PillStyle.Default, 12));
+            ioRow.Children.Add(new PillButton("导入配置…", () => ImportTtsProfile(ioHint), PillStyle.Default, 12));
+            ioRow.Children.Add(ioHint);
+
+            stack.Children.Add(ioRow);
+
+            // ── 事件 ────────────────────────────────────
+            Action sync = () =>
+            {
+                WordBookStore.SaveSettings(_settings);
+                _speech.Attach(_settings);
+                RefreshVoices();
+            };
+
+            engine.SelectionChanged += (s, e) =>
+            {
+                var index = Math.Max(0, Math.Min(engine.SelectedIndex, TtsEngines.All.Length - 1));
+                _settings.TtsEngine = TtsEngines.All[index];
+                external.Visibility = _settings.TtsEngine == TtsEngines.External
+                    ? Visibility.Visible
+                    : Visibility.Collapsed;
+                sync();
+            };
+
+            external.Visibility = TtsEngines.Normalize(_settings.TtsEngine) == TtsEngines.External
+                ? Visibility.Visible
+                : Visibility.Collapsed;
+
+            command.TextChanged += (s, e) => _settings.TtsCommand = (command.Text ?? "").Trim();
+            command.LostFocus += (s, e) => sync();
+            arguments.TextChanged += (s, e) => _settings.TtsArguments = arguments.Text ?? "";
+            arguments.LostFocus += (s, e) =>
+            {
+                if (string.IsNullOrWhiteSpace(_settings.TtsArguments))
+                    _settings.TtsArguments = "--voice {voice} --text {text} --write-media {out}";
+                sync();
+            };
+            outputExt.TextChanged += (s, e) => _settings.TtsOutputExt = (outputExt.Text ?? "").Trim();
+            outputExt.LostFocus += (s, e) => sync();
+            timeout.TextChanged += (s, e) =>
+            {
+                int value;
+                _settings.TtsTimeoutSeconds = int.TryParse((timeout.Text ?? "").Trim(), out value) ? value : 60;
+            };
+            timeout.LostFocus += (s, e) =>
+            {
+                if (_settings.TtsTimeoutSeconds < 5) _settings.TtsTimeoutSeconds = 5;
+                if (_settings.TtsTimeoutSeconds > 600) _settings.TtsTimeoutSeconds = 600;
+                timeout.Text = _settings.TtsTimeoutSeconds.ToString();
+                sync();
+            };
+
+            browse.MouseLeftButtonUp += (s, e) =>
+            {
+                var dialog = new OpenFileDialog
+                {
+                    Title = "选择 TTS 程序",
+                    Filter = "程序 (*.exe;*.cmd;*.bat)|*.exe;*.cmd;*.bat|所有文件 (*.*)|*.*"
+                };
+
+                if (!DialogHost.PickFile(dialog, this)) return;
+
+                command.Text = dialog.FileName;
+                _settings.TtsCommand = dialog.FileName;
+                sync();
+            };
+
+            return new ScrollViewer
+            {
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+                Content = stack
+            };
+        }
+
+        private async Task TestTtsAsync(TextBlock hint)
+        {
+            if (hint == null) return;
+
+            hint.Foreground = UiKit.Muted;
+            hint.Text = "正在合成…";
+
+            try
+            {
+                WordBookStore.SaveSettings(_settings);
+                _speech.Attach(_settings);
+
+                var subject = _settings.GetActiveSubject();
+                var chinese = (subject.Language ?? "").StartsWith("zh", StringComparison.OrdinalIgnoreCase);
+                var voice = chinese ? _settings.VoiceChinese : _settings.VoiceEnglish;
+
+                await _speech.SpeakAsync(chinese ? "你好，这是听写助手的测试朗读。" : "Hello, this is a test.",
+                    voice, _settings.Rate, _settings.Volume, CancellationToken.None);
+
+                hint.Foreground = UiKit.Success;
+                hint.Text = "朗读完成（" + _speech.EngineLabel + "）";
+            }
+            catch (Exception ex)
+            {
+                hint.Foreground = UiKit.Danger;
+                hint.Text = "失败：" + ex.Message;
+            }
+        }
+
+        private void ExportTtsProfile(TextBlock hint)
+        {
+            var dialog = new SaveFileDialog
+            {
+                Title = "导出 TTS 配置",
+                Filter = "TTS 配置 (*.json)|*.json",
+                FileName = "tts-profile.json",
+                DefaultExt = ".json",
+                AddExtension = true
+            };
+
+            if (!DialogHost.PickSave(dialog, this)) return;
+
+            try
+            {
+                var json = JsonSerializer.Serialize(TtsProfile.From(_settings),
+                    new JsonSerializerOptions { WriteIndented = true });
+
+                File.WriteAllText(dialog.FileName, json);
+
+                if (hint != null)
+                {
+                    hint.Foreground = UiKit.Success;
+                    hint.Text = "已导出";
+                }
+            }
+            catch (Exception ex)
+            {
+                if (hint != null)
+                {
+                    hint.Foreground = UiKit.Danger;
+                    hint.Text = "导出失败：" + ex.Message;
+                }
+            }
+        }
+
+        private void ImportTtsProfile(TextBlock hint)
+        {
+            var dialog = new OpenFileDialog
+            {
+                Title = "导入 TTS 配置",
+                Filter = "TTS 配置 (*.json)|*.json|所有文件 (*.*)|*.*"
+            };
+
+            if (!DialogHost.PickFile(dialog, this)) return;
+
+            try
+            {
+                var json = File.ReadAllText(dialog.FileName);
+                var profile = JsonSerializer.Deserialize<TtsProfile>(json,
+                    new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+
+                if (profile == null) throw new InvalidOperationException("文件内容不是有效的 TTS 配置");
+
+                profile.ApplyTo(_settings);
+                WordBookStore.SaveSettings(_settings);
+                _speech.Attach(_settings);
+
+                // 重新打开一次，让所有输入框显示导入后的值
+                _sheet.Close();
+                OpenTtsSheet();
+            }
+            catch (Exception ex)
+            {
+                if (hint != null)
+                {
+                    hint.Foreground = UiKit.Danger;
+                    hint.Text = "导入失败：" + ex.Message;
+                }
+            }
+        }
+
+        #endregion
 
         private void OnVoiceChanged()
         {

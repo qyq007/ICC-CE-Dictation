@@ -51,6 +51,7 @@ namespace IccCeDictation
 
                 _settings = WordBookStore.LoadSettings();
                 _speech = new SpeechService();
+                _speech.Attach(_settings);
 
                 Log("听写助手初始化，配置目录：" + configRoot);
             }

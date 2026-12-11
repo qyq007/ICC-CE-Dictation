@@ -18,6 +18,7 @@
     <Compile Include="..\..\src\IccCeDictation\Models\WordBookSource.cs" Link="Models\WordBookSource.cs" />
     <Compile Include="..\..\src\IccCeDictation\Models\DictationModes.cs" Link="Models\DictationModes.cs" />
     <Compile Include="..\..\src\IccCeDictation\Models\DictationSettings.cs" Link="Models\DictationSettings.cs" />
+    <Compile Include="..\..\src\IccCeDictation\Models\TtsProfile.cs" Link="Models\TtsProfile.cs" />
     <Compile Include="..\..\src\IccCeDictation\Services\TextLineParser.cs" Link="Services\TextLineParser.cs" />
     <Compile Include="..\..\src\IccCeDictation\Services\DocumentImporter.cs" Link="Services\DocumentImporter.cs" />
     <Compile Include="..\..\src\IccCeDictation\Services\WordBookStore.cs" Link="Services\WordBookStore.cs" />
