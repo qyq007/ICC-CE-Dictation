@@ -7,7 +7,6 @@ using System.Threading.Tasks;
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
-using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Threading;
 using IccCeDictation.Models;
@@ -110,7 +109,8 @@ namespace IccCeDictation.Views
             _advanceTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(4) };
             _advanceTimer.Tick += OnAdvanceTick;
 
-            Width = 496;
+            // 现在面板住在独立窗口里，宽度跟着窗口走（以前固定 496，是给宿主弹层用的）
+            MinWidth = 440;
             Background = Brushes.Transparent;
             FontFamily = UiKit.UiFont;
             SnapsToDevicePixels = true;
@@ -119,7 +119,6 @@ namespace IccCeDictation.Views
             {
                 VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
                 HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
-                MaxHeight = 620,
                 Focusable = false,
                 Content = BuildLayout()
             };
@@ -402,27 +401,6 @@ namespace IccCeDictation.Views
 
         private void OnLoaded(object sender, RoutedEventArgs e)
         {
-            // 面板被弹层装出来：大屏正开着的话，主界面这次是老师主动叫出来的，
-            // 就该压在大屏上面（同时让大屏的置顶守卫别把它抢回去）
-            Dispatcher.BeginInvoke(new Action(() =>
-            {
-                if (!IsInPopup()) return;
-
-                // 记下弹层窗口：宿主 1.7.x 没有「关弹层」的 API，大屏打开时靠它兜底收起
-                try
-                {
-                    var source = PresentationSource.FromVisual(this) as HwndSource;
-                    if (source != null) HostShell.AttachPopupWindow(source.Handle);
-                }
-                catch (Exception)
-                {
-                    // 拿不到句柄就算了
-                }
-
-                HostShell.PanelOpen = true;
-                if (_bigScreen != null && _bigScreen.IsVisible) DialogHost.RaiseAbove(this);
-            }), DispatcherPriority.Background);
-
             if (_initialized) return;
             _initialized = true;
             _ = InitializeAsync();
@@ -430,27 +408,10 @@ namespace IccCeDictation.Views
 
         private void OnUnloaded(object sender, RoutedEventArgs e)
         {
-            HostShell.PanelOpen = false;
-
             StopPlayback();
 
-            // 宿主把面板收起时，抽屉也别留着，下次打开是干净的面板
+            // 窗口收起时，抽屉也别留着，下次打开是干净的面板
             if (_sheet != null) _sheet.Close();
-        }
-
-        /// <summary>面板这次是被弹层装出来的（而不是被塞进某个常驻容器）。</summary>
-        private bool IsInPopup()
-        {
-            try
-            {
-                var source = PresentationSource.FromVisual(this) as HwndSource;
-                var root = source == null ? null : source.RootVisual;
-                return root != null && root.GetType().Name == "PopupRoot";
-            }
-            catch (Exception)
-            {
-                return false;
-            }
         }
 
         private async Task InitializeAsync()
@@ -1246,13 +1207,21 @@ namespace IccCeDictation.Views
             // 大屏要独占语音，先把面板这边的朗读停掉（位置保留）
             StopPlayback();
 
-            // 先把宿主主窗口认下来：下面要关听写弹层，关掉之后面板就离开视觉树了，
-            // 那时候再去找 Owner 就找不到了（大屏会变成没主的窗口，被主界面随便盖）
-            DialogHost.RememberHost(this);
+            // 大屏一出来就把听写窗口收起来：老师此刻要看的是整屏词格，不是这块面板。
+            // 窗口只是藏起来（词、进度、抽屉都还在），关掉大屏原样回来。
+            var panelWindow = Window.GetWindow(this);
+            var panelHidden = false;
 
-            // 大屏一出来就把听写弹层收掉：老师此刻要看的是整屏词格，不是这块面板
-            // （宿主 1.8+ 用 BindPopupController 关；1.7.x 没有这个 API，退化成把弹层窗口藏起来）
-            var popupClosed = HostShell.ClosePanel();
+            if (panelWindow is DictationWindow dictationWindow)
+            {
+                panelHidden = dictationWindow.IsVisible;
+                dictationWindow.HidePanel();
+            }
+            else if (panelWindow != null && panelWindow.IsVisible)
+            {
+                panelHidden = true;
+                panelWindow.Hide();
+            }
 
             var window = new BigScreenWindow(_engine, _settings, _speech);
             _bigScreen = window;
@@ -1267,11 +1236,15 @@ namespace IccCeDictation.Views
                 // 大屏全屏时把浮动栏收到了屏幕边缘，关窗时展开回去
                 HostShell.ExpandChrome();
 
-                // 宿主没有关弹层的 API 时，弹层是被我们「藏」起来的，关大屏要放回来
-                if (HostShell.PanelHiddenByUs) HostShell.OpenPanel();
-
                 // 主窗口的置顶状态还回去（PPT 模式还要靠它盖住放映窗口）
                 HostShell.RestoreHostTopMost();
+
+                // 刚才收起来的听写窗口放回来（老师在大屏期间自己点开过就不重复开）
+                if (panelHidden && panelWindow != null && !panelWindow.IsVisible)
+                {
+                    if (panelWindow is DictationWindow back) back.ShowPanel();
+                    else panelWindow.Show();
+                }
 
                 _completed = false;
                 RenderCard(_engine.Current);
@@ -1288,7 +1261,7 @@ namespace IccCeDictation.Views
 
             // 面板还在，但朗读由大屏接管，避免两处同时出声
             if (_controlRow != null) _controlRow.IsEnabled = false;
-            Status(popupClosed ? "大屏已打开（关掉大屏后回到这里）" : "大屏已打开，点一下面板外面就能收起面板");
+            Status(panelHidden ? "大屏已打开（关掉大屏后回到这里）" : "大屏已打开");
         }
 
         /// <summary>手动导出本轮（已报读的那几条，顺序同听写）。</summary>

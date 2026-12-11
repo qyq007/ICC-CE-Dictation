@@ -1008,6 +1008,27 @@ namespace ParserTests
             var fallback = new DictationSettings();
             empty.ApplyTo(fallback);
             Check("外部引擎没填程序时退回系统语音", TtsEngines.System, fallback.TtsEngine);
+
+            // 听写独立窗口：默认置顶，尺寸/位置是脏数据时退回「没记过」
+            Check("听写窗口默认置顶", true, new DictationSettings().PanelTopmost);
+
+            var window = new DictationSettings
+            {
+                PanelWidth = 12,
+                PanelHeight = double.NaN,
+                PanelLeft = double.NaN,
+                PanelTop = 99999
+            };
+            window.Normalize();
+            Check("窗口宽度过小按未记录处理", 0d, window.PanelWidth);
+            Check("窗口高度 NaN 按未记录处理", 0d, window.PanelHeight);
+            Check("窗口位置 NaN 清零", 0d, window.PanelLeft);
+            Check("窗口位置超远也留着（上屏时再校验屏幕）", 99999d, window.PanelTop);
+
+            var keep = new DictationSettings { PanelWidth = 600, PanelHeight = 800, PanelLeft = 120, PanelTop = 80 };
+            keep.Normalize();
+            Check("窗口尺寸正常时原样保留", 600d, keep.PanelWidth);
+            Check("窗口位置正常时原样保留", 80d, keep.PanelTop);
         }
 
         #endregion

@@ -127,6 +127,18 @@ namespace IccCeDictation.Models
         /// <summary>跟读模式：大字下面显示释义。</summary>
         public bool FollowShowTranslation { get; set; } = true;
 
+        /// <summary>听写面板是独立窗口，默认置顶：它是老师手里的工具面板，不该被主界面压住。</summary>
+        public bool PanelTopmost { get; set; } = true;
+
+        /// <summary>听写窗口上次的大小与位置；宽/高为 0 表示还没记过（第一次打开时自动摆位）。</summary>
+        public double PanelWidth { get; set; }
+
+        public double PanelHeight { get; set; }
+
+        public double PanelLeft { get; set; }
+
+        public double PanelTop { get; set; }
+
         /// <summary>取指定学科的配置。</summary>
         public SubjectSetting GetSubject(string key)
         {
@@ -185,6 +197,15 @@ namespace IccCeDictation.Models
             if (TtsOutputExt.Length > 8) TtsOutputExt = "mp3";
             if (TtsTimeoutSeconds < 5) TtsTimeoutSeconds = 5;
             if (TtsTimeoutSeconds > 600) TtsTimeoutSeconds = 600;
+
+            // 窗口尺寸：旧配置里没有这几项（都是 0），保持 0 让窗口自己摆；
+            // 数值脏了就退回默认，别开出一个比屏幕还大的窗口
+            if (double.IsNaN(PanelWidth) || double.IsInfinity(PanelWidth) || PanelWidth < 440 || PanelWidth > 3000)
+                PanelWidth = 0;
+            if (double.IsNaN(PanelHeight) || double.IsInfinity(PanelHeight) || PanelHeight < 360 || PanelHeight > 3000)
+                PanelHeight = 0;
+            if (double.IsNaN(PanelLeft) || double.IsInfinity(PanelLeft)) PanelLeft = 0;
+            if (double.IsNaN(PanelTop) || double.IsInfinity(PanelTop)) PanelTop = 0;
         }
 
         /// <summary>兼容旧配置：没有源、也没有本地文件时，指向内置示例词库。</summary>

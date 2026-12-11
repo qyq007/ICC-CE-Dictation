@@ -91,8 +91,8 @@ namespace DialogSmoke
             Section("宿主外壳：置顶 / 收纳是借来的，用完要还");
             RunShellScene(ref failed);
 
-            Section("旧宿主没有关弹层的 API：直接藏窗口再放回来");
-            RunPopupFallbackScene(ref failed);
+            Section("听写窗口：独立窗口，宿主压不住、收起再叫回来");
+            RunPanelWindowScene(ref failed);
 
             Console.WriteLine(failed == 0 ? "\n通过，失败 0 项" : "\n失败 " + failed + " 项");
             return failed;
@@ -171,6 +171,7 @@ namespace DialogSmoke
             Pump();
 
             Application.Current.MainWindow = host;
+            DialogHost.RememberHost(host);
             var hostHwnd = new WindowInteropHelper(host).EnsureHandle();
             var popupHwnd = HandleOf(panel);
 
@@ -259,21 +260,79 @@ namespace DialogSmoke
             PumpFor(2200);
             Check("守卫把大屏提回最上面", true, IsAbove(dialogHwnd, coverHwnd), ref failed);
 
-            // 老师把听写面板叫出来了：守卫必须让位，不能把大屏又抢回面板上面
-            HostShell.PanelOpen = true;
+            // 老师把听写窗口叫出来了：守卫必须让位，不能把大屏又抢回面板上面
+            var panelWindow = new Window { Width = 260, Height = 180, Topmost = true, Title = "听写" };
+            panelWindow.Show();
+            Pump();
+            DialogHost.DictationWindow = panelWindow;
+
             RaiseTopmost(coverHwnd);
             Pump();
             PumpFor(2200);
-            Check("面板开着时大屏不抢层级", false, IsAbove(dialogHwnd, coverHwnd), ref failed);
+            Check("听写窗口开着时大屏不抢层级", false, IsAbove(dialogHwnd, coverHwnd), ref failed);
 
-            // 面板关掉，守卫继续干活
-            HostShell.PanelOpen = false;
+            // 收起听写窗口，守卫继续干活
+            panelWindow.Hide();
+            Pump();
+            DialogHost.DictationWindow = null;
             PumpFor(2200);
-            Check("面板关掉后守卫继续提层级", true, IsAbove(dialogHwnd, coverHwnd), ref failed);
+            Check("听写窗口收起后守卫继续提层级", true, IsAbove(dialogHwnd, coverHwnd), ref failed);
 
+            panelWindow.Close();
             cover.Close();
             dialog.Close();
             popup.IsOpen = false;
+            host.Close();
+            Pump();
+        }
+
+        /// <summary>
+        /// 听写面板改成独立窗口之后：Owner 是宿主主窗口、置顶时主界面盖不住它；
+        /// 「关闭」只是收起（再叫回来还是同一个窗口，进度不丢）。
+        /// </summary>
+        private static void RunPanelWindowScene(ref int failed)
+        {
+            var host = new Window { Width = 420, Height = 320, Left = 120, Top = 120, Topmost = true, Title = "宿主" };
+            host.Show();
+            Pump();
+
+            Application.Current.MainWindow = host;
+            var hostHwnd = new WindowInteropHelper(host).EnsureHandle();
+            DialogHost.RememberHost(host);
+
+            var panelWindow = new Window
+            {
+                Width = 320,
+                Height = 420,
+                Left = 380,
+                Top = 120,
+                Title = "听写助手"
+            };
+
+            DialogHost.ShowFloating(panelWindow, null, true);
+            Pump();
+
+            var panelHwnd = new WindowInteropHelper(panelWindow).Handle;
+
+            Check("听写窗口真的显示出来", true, panelWindow.IsVisible, ref failed);
+            Check("Owner 是宿主主窗口（不是某个弹层）", hostHwnd, GetWindow(panelHwnd, GwOwner), ref failed);
+            Check("默认置顶", true, panelWindow.Topmost, ref failed);
+
+            // 主界面自己提到最前，也压不住听写窗口
+            RaiseTopmost(hostHwnd);
+            Pump();
+            Check("主界面提到最前也盖不住听写窗口", true, IsAbove(panelHwnd, hostHwnd), ref failed);
+
+            // 「关闭」= 收起：窗口对象还在，只是不可见
+            panelWindow.Hide();
+            Pump();
+            Check("收起后不可见", false, panelWindow.IsVisible, ref failed);
+
+            DialogHost.ShowFloating(panelWindow, null, true);
+            Pump();
+            Check("再叫回来是同一个窗口（进度不丢）", true, panelWindow.IsVisible, ref failed);
+
+            panelWindow.Close();
             host.Close();
             Pump();
         }
@@ -346,50 +405,6 @@ namespace DialogSmoke
                 TopMostWrites++;
                 IsTopMost = topMost;
             }
-        }
-
-        /// <summary>
-        /// 旧宿主（1.7.x）没有 BindPopupController：大屏打开时靠直接隐藏弹层窗口来「收起面板」，
-        /// 关掉大屏后再放回来。这里用真实的 Popup 窗口验证这条路走得通。
-        /// </summary>
-        private static void RunPopupFallbackScene(ref int failed)
-        {
-            var host = new Window { Width = 420, Height = 320, Left = 160, Top = 160, Topmost = true };
-            var panel = new Border { Width = 300, Height = 200, Background = Brushes.White };
-            var popup = new Popup
-            {
-                Child = panel,
-                StaysOpen = true,
-                PlacementTarget = host,
-                Placement = PlacementMode.Center
-            };
-
-            host.Show();
-            Pump();
-            popup.IsOpen = true;
-            Pump();
-
-            var source = PresentationSource.FromVisual(panel) as HwndSource;
-            var popupHwnd = source == null ? IntPtr.Zero : source.Handle;
-            Check("弹层窗口有句柄", true, popupHwnd != IntPtr.Zero, ref failed);
-
-            HostShell.AttachPopupWindow(popupHwnd);
-
-            var closed = HostShell.ClosePanel();
-            Pump();
-            Check("没有宿主 API 时也能收起弹层", true, closed, ref failed);
-            Check("弹层窗口真的被藏起来了", false, IsWindowVisible(popupHwnd), ref failed);
-            Check("记下「是我们藏的」", true, HostShell.PanelHiddenByUs, ref failed);
-
-            var opened = HostShell.OpenPanel();
-            Pump();
-            Check("关掉大屏后能放回来", true, opened, ref failed);
-            Check("弹层窗口重新可见", true, IsWindowVisible(popupHwnd), ref failed);
-            Check("放回来之后不再挂标记", false, HostShell.PanelHiddenByUs, ref failed);
-
-            popup.IsOpen = false;
-            host.Close();
-            Pump();
         }
 
         /// <summary>跑一段真实的消息循环（让 DispatcherTimer 有机会跳）。</summary>

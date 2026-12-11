@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Media;
 using Ink_Canvas.Controls;
 using Ink_Canvas.Plugins;
@@ -13,11 +14,12 @@ using Microsoft.Extensions.DependencyInjection;
 namespace IccCeDictation
 {
     /// <summary>
-    /// 插件入口：往主界面浮动工具栏注册一个「听写」按钮，点击弹出听写面板。
+    /// 插件入口：往主界面浮动工具栏注册一个「听写」按钮，点击打开听写窗口。
     ///
-    /// 说明：SDK 不暴露 MainWindow，插件往主界面放组件的唯一正规途径就是
-    /// RegisterToolbarItem + PopupContentFactory，因此「主界面上的听写组件」
-    /// 实现为工具栏按钮 + 弹层面板；同时 GetMainView() 返回同一个面板。
+    /// 说明：SDK 不暴露 MainWindow，往工具栏放按钮的唯一正规途径是
+    /// RegisterToolbarItem + ViewFactory；但**听写面板不再住在宿主的弹层里**——
+    /// 弹层是 TOPMOST 浮层，住在里面就必然和主界面抢层级（老师说"啥都要挡"）。
+    /// 现在按钮点一下直接开自己的顶层窗口，Owner 是宿主主窗口，跟弹层彻底解耦。
     /// </summary>
     [PluginEntrance]
     public sealed class DictationPlugin : PluginBase
@@ -35,6 +37,8 @@ namespace IccCeDictation
         private DictationSettings _settings;
         private SpeechService _speech;
         private DictationPanel _panel;
+        private DictationWindow _window;
+        private DateTime _lastOpen;
         private bool _disposed;
 
         public override int Order => 120;
@@ -76,13 +80,10 @@ namespace IccCeDictation
                     var button = view as ToolbarImageButton;
                     if (button != null)
                         button.ApplyOrientation(orientation == Orientation.Vertical);
-                },
-                PopupContentFactory = CreatePopupContent,
-#if NET10_0_OR_GREATER
-                // 宿主 1.8+ 才有的能力：拿到「开/关弹层」的函数，大屏一打开就能把弹层收掉
-                BindPopupController = HostShell.BindPopupController,
-                PopupStateChanged = open => HostShell.PanelOpen = open
-#endif
+                }
+
+                // 注意：这里**故意不给 PopupContentFactory**。
+                // 给了它，宿主就会把面板塞进自己的 TOPMOST 弹层里（那正是"啥都要挡"的根源）。
             });
 
             // 浮动栏的收纳 / 展开（大屏全屏时把浮动栏让到屏幕边缘）
@@ -101,7 +102,9 @@ namespace IccCeDictation
 
         public override object GetMainView()
         {
-            return GetPanel();
+            // 面板现在归独立窗口所有。这里再返回它，宿主会把它从窗口里拽走
+            // （WPF 元素只能有一个父级），所以主视图就是「无」，按钮的视图由 ViewFactory 提供。
+            return null;
         }
 
         public override object GetSettingsView()
@@ -114,7 +117,19 @@ namespace IccCeDictation
             if (_disposed) return;
             _disposed = true;
 
-            // 主界面退出时把自己开的窗口一起收掉（大屏是独立窗口，不关会拖着进程不走）
+            // 主界面退出时把自己开的窗口一起收掉（面板 = 收起，这里是真关）
+            try
+            {
+                if (_window != null) _window.CloseForShutdown();
+            }
+            catch (Exception)
+            {
+                // 退出阶段忽略
+            }
+
+            DialogHost.DictationWindow = null;
+
+            // 大屏等其它窗口
             try
             {
                 DialogHost.CloseAll();
@@ -135,6 +150,7 @@ namespace IccCeDictation
 
             _speech = null;
             _panel = null;
+            _window = null;
         }
 
         #region UI 构建
@@ -151,18 +167,58 @@ namespace IccCeDictation
                 }
             };
 
-            button.ToolTip = "语文 / 英语听写";
+            button.ToolTip = "语文 / 英语听写（独立窗口，不会被主界面挡住）";
             button.ApplyOrientation(false);
+
+            // 没有 PopupContentFactory，点击行为要自己接。
+            // 用隧道阶段的 PreviewMouseUp + handledEventsToo：按钮内部是宿主的自定义控件，
+            // 它自己若把 MouseUp 标记成已处理，冒泡事件就收不到了。
+            button.AddHandler(
+                Mouse.PreviewMouseUpEvent,
+                new MouseButtonEventHandler(OnToolbarButtonClicked),
+                true);
+
             return button;
         }
 
-        private FrameworkElement CreatePopupContent()
+        private void OnToolbarButtonClicked(object sender, MouseButtonEventArgs e)
         {
-            return new PopupShellContent
+            if (e == null || e.ChangedButton != MouseButton.Left) return;
+
+            // 触屏的 TouchUp 会被提升成一次鼠标事件，双击也会来两次——去个抖
+            var now = DateTime.UtcNow;
+            if ((now - _lastOpen).TotalMilliseconds < 300) return;
+            _lastOpen = now;
+
+            OpenPanelWindow();
+        }
+
+        /// <summary>打开（或叫回）听写窗口。窗口是单例，关掉只是收起，状态全留着。</summary>
+        private void OpenPanelWindow()
+        {
+            try
             {
-                Title = "听写助手",
-                InnerContent = GetPanel()
-            };
+                if (_window == null)
+                {
+                    var window = new DictationWindow(GetPanel(), _settings);
+                    window.Closed += (s, e) =>
+                    {
+                        if (ReferenceEquals(_window, window)) _window = null;
+                        if (ReferenceEquals(DialogHost.DictationWindow, window)) DialogHost.DictationWindow = null;
+                    };
+
+                    _window = window;
+
+                    // 告诉层级守卫「这是听写窗口」：大屏的守卫看到它开着就让位
+                    DialogHost.DictationWindow = window;
+                }
+
+                _window.ShowPanel();
+            }
+            catch (Exception ex)
+            {
+                LogError("打开听写窗口失败", ex);
+            }
         }
 
         private DictationPanel GetPanel()

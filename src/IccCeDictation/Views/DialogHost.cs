@@ -12,23 +12,22 @@ namespace IccCeDictation.Views
     /// <summary>
     /// 插件自己开的窗口怎么活在宿主主界面之上，且**不做无脑抢 Z 序的动作**。
     ///
-    /// 三条硬规矩：
+    /// 四条硬规矩：
     ///
-    ///   1. **Owner 只认宿主主窗口，不认 Popup。** 宿主把听写面板放在一个 Popup 里，
-    ///      那个 Popup 是 TOPMOST|TOOLWINDOW|NOACTIVATE 的浮层，面板自己的 HWND 就是它。
-    ///      以前把窗口挂在这个 Popup 上，于是：Popup 一关/一藏，被它拥有的窗口跟着消失；
-    ///      而它一重新弹出来，又永远压在别人上面——这就是「大屏还是被挡住」。
-    ///      现在顺着 owner 链找到真正的顶层宿主窗口（白板主窗口）当 Owner：
-    ///      Windows 保证「被拥有的窗口永远在拥有者之上」，主界面再怎么提到最前也压不住它。
+    ///   1. **Owner 只认宿主主窗口。** 听写面板以前住在宿主的 Popup 里，那个 Popup 是
+    ///      TOPMOST|TOOLWINDOW|NOACTIVATE 的浮层，面板自己的 HWND 就是它；把窗口挂在浮层上，
+    ///      浮层一关/一藏就带走插件的窗口，浮层一弹又永远压在上面。
+    ///      现在听写面板已经搬进独立窗口，插件窗口的 Owner 一律是宿主主窗口（同进程，
+    ///      `Process.MainWindowHandle` 就是它），Windows 保证「被拥有的窗口在拥有者之上」。
     ///
-    ///   2. **长窗口（大屏）不用 ShowDialog，直接 Show。** ShowDialog 是线程模态，
+    ///   2. **长窗口不用 ShowDialog，直接 Show。** ShowDialog 是线程模态，
     ///      WPF 会把同线程的其它顶层窗口一起禁用，主界面就点不动、也关不掉了。
-    ///      大屏一开就是一节课，必须让老师继续用白板、也能随手关掉主界面。
     ///
-    ///   3. **只在真被压住时纠正一次。** 以前是两个定时器互相拉锯，屏幕上就是闪。
-    ///      现在每 0.7 秒用 WindowFromPoint 看一眼自己中心点还在不在最上面，
-    ///      被压住了才提一次（不提也不做任何事），连续纠正 3 次就退到 3 秒一次，
-    ///      免得宿主自己反复提层级时打成乒乓。
+    ///   3. **只在真被压住时纠正一次。** 每 0.7 秒用 WindowFromPoint 采五个点，
+    ///      被压住了才提一次，连续纠正 3 次退到 3 秒一次，免得和宿主的置顶逻辑打成乒乓。
+    ///
+    ///   4. **听写窗口开着时，其它插件窗口（大屏）让位。** 老师此刻在操作面板，
+    ///      大屏的守卫不能 0.7 秒后又把它盖回去；面板自己关掉，守卫自然恢复。
     ///
     /// 短弹窗（文件选择框、自测）仍然是模态的：这类交互必须挡住后面，
     /// 打开期间临时禁用宿主主窗口，关掉立刻恢复。
@@ -51,8 +50,20 @@ namespace IccCeDictation.Views
         /// <summary>当前还开着的插件窗口，宿主退出时统一收掉。</summary>
         private static readonly List<Window> Live = new List<Window>();
 
+        /// <summary>已经接过层级事件的窗口（窗口会反复 Hide / Show，接线只能做一次）。</summary>
+        private static readonly HashSet<Window> Wired = new HashSet<Window>();
+
+        /// <summary>已经跑着置顶守卫的窗口（同上，否则每叫一次就多一个定时器）。</summary>
+        private static readonly HashSet<Window> Guarded = new HashSet<Window>();
+
+        /// <summary>每个窗口最后一次用的宿主 Owner 句柄（HWND 重建时要再设一遍）。</summary>
+        private static readonly Dictionary<Window, IntPtr> Owners = new Dictionary<Window, IntPtr>();
+
         /// <summary>最近一次认准的宿主顶层窗口（控件离开视觉树后还能当 Owner）。</summary>
         private static IntPtr _hostRoot;
+
+        /// <summary>听写面板的独立窗口；它开着的时候，别的插件窗口（大屏）让位。</summary>
+        public static Window DictationWindow { get; set; }
 
         /// <summary>宿主进程号（和插件同进程）：只有本进程的窗口压上来才去抢层级。</summary>
         private static readonly uint HostProcessId = ResolveHostProcessId();
@@ -133,8 +144,8 @@ namespace IccCeDictation.Views
         }
 
         /// <summary>
-        /// 长窗口（大屏 / 跟读）：**非模态**打开。
-        /// 主界面完全可用、随时能关；窗口挂在宿主主窗口下面，主界面压不住它。
+        /// 长窗口（大屏 / 听写面板）：**非模态**打开。
+        /// 主界面完全可用、随时能关；窗口挂在宿主主窗口下面，宿主怎么置顶都压不住它。
         /// </summary>
         public static void ShowFloating(Window dialog, FrameworkElement anchor, bool topmost)
         {
@@ -146,7 +157,15 @@ namespace IccCeDictation.Views
                 return;
             }
 
-            Attach(dialog, anchor, topmost, true);
+            // 宿主主窗口优先，不再从面板反推（面板现在住在自己的窗口里，反推只会拿到它自己）
+            var owner = HostHandle();
+            if (owner == IntPtr.Zero) owner = HostRootOf(anchor);
+
+            WireAbove(dialog, owner, topmost, true);
+
+            if (owner == IntPtr.Zero)
+                dialog.WindowStartupLocation = WindowStartupLocation.CenterScreen;
+
             Track(dialog);
 
             // 关键：Show 而不是 ShowDialog。ShowDialog 会把同线程顶层窗口一起禁用，
@@ -211,16 +230,10 @@ namespace IccCeDictation.Views
             if (dialog == null) return;
 
             var owner = HostRootOf(anchor);
-            if (owner != IntPtr.Zero)
-            {
-                AttachToHandle(dialog, owner);
-                KeepAbove(dialog, topmost, reassertOnDeactivate);
-                return;
-            }
+            WireAbove(dialog, owner, topmost, reassertOnDeactivate);
 
-            // 宿主窗口拿不到就让窗口自己居中（自测里直接构造的情况）
-            KeepAbove(dialog, topmost, reassertOnDeactivate);
-            dialog.WindowStartupLocation = WindowStartupLocation.CenterScreen;
+            if (owner == IntPtr.Zero)
+                dialog.WindowStartupLocation = WindowStartupLocation.CenterScreen;
         }
 
         /// <summary>把窗口提到最前（用户点「大屏」时用；置顶开关关着就只在普通层里提到最前）。</summary>
@@ -243,22 +256,6 @@ namespace IccCeDictation.Views
             catch (Exception)
             {
                 // 窗口正在销毁，忽略
-            }
-        }
-
-        /// <summary>把某个控件所在的顶层窗口（弹层就是 Popup 的 HWND）提到置顶层最前面。</summary>
-        public static void RaiseAbove(Visual anchor)
-        {
-            var hwnd = HandleOf(anchor);
-            if (hwnd == IntPtr.Zero) return;
-
-            try
-            {
-                SetWindowPos(hwnd, HwndTopmost, 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpNoActivate);
-            }
-            catch (Exception)
-            {
-                // 弹层已经关掉了，忽略
             }
         }
 
@@ -332,23 +329,61 @@ namespace IccCeDictation.Views
 
         #region 层级
 
-        private static void KeepAbove(Window dialog, bool topmost, bool reassertOnDeactivate)
+        /// <summary>
+        /// 把窗口挂到宿主主窗口上，并按需置顶。
+        /// 层级事件和守卫都只接一次：听写窗口是 Hide / Show 复用的，
+        /// 每叫一次就多订阅一遍、多一个定时器，最后会看到一串无意义的 PushToTop。
+        /// </summary>
+        private static void WireAbove(Window dialog, IntPtr owner, bool topmost, bool reassertOnDeactivate)
         {
+            if (owner != IntPtr.Zero)
+            {
+                Owners[dialog] = owner;
+                SetOwner(dialog, owner);
+            }
+
             if (topmost)
             {
                 try { dialog.Topmost = true; }
                 catch (Exception) { /* 个别宿主不允许置顶时按普通窗口处理 */ }
             }
 
-            // 上屏/被激活时补一次：都是事件驱动，没有定时器。
-            // 注意：听写面板开着的时候不补——那时该是主界面在上面（老师刚把面板叫出来）
-            dialog.SourceInitialized += (s, e) => PushUnlessPanelOpen(dialog);
+            if (!Wired.Add(dialog)) return;
+
+            // 上屏 / 被激活时补一次：都是事件驱动，没有定时器。
+            // 注意：听写窗口开着的时候不补——那时该是主界面在上面（老师刚把它叫出来）
+            dialog.SourceInitialized += (s, e) =>
+            {
+                IntPtr saved;
+                if (Owners.TryGetValue(dialog, out saved)) SetOwner(dialog, saved);
+                PushUnlessPanelOpen(dialog);
+            };
+
             dialog.Activated += (s, e) => PushUnlessPanelOpen(dialog);
 
             if (reassertOnDeactivate)
             {
                 // 被别的窗口抢了激活之后提回来一次
                 dialog.Deactivated += (s, e) => PushUnlessPanelOpen(dialog);
+            }
+
+            dialog.Closed += (s, e) =>
+            {
+                Wired.Remove(dialog);
+                Owners.Remove(dialog);
+                Guarded.Remove(dialog);
+            };
+        }
+
+        private static void SetOwner(Window dialog, IntPtr hwnd)
+        {
+            try
+            {
+                new WindowInteropHelper(dialog).Owner = hwnd;
+            }
+            catch (Exception)
+            {
+                // 还没建 HWND 时个别宿主会抛，SourceInitialized 时再补一次
             }
         }
 
@@ -358,6 +393,9 @@ namespace IccCeDictation.Views
         /// </summary>
         private static void StartGuard(Window dialog)
         {
+            // 窗口 Hide 之后又 Show：守卫还活着，别再起一个
+            if (!Guarded.Add(dialog)) return;
+
             var timer = new DispatcherTimer(DispatcherPriority.Background) { Interval = GuardFast };
             var strikes = 0;
 
@@ -369,8 +407,8 @@ namespace IccCeDictation.Views
                     return;
                 }
 
-                // 老师正开着听写面板操作：这次是主界面该在上面，让一让，别把它抢回去
-                if (HostShell.PanelOpen)
+                // 老师正开着听写窗口操作：这次是主界面该在上面，让一让，别把它抢回去
+                if (YieldToPanel(dialog))
                 {
                     strikes = 0;
                     timer.Interval = GuardFast;
@@ -451,11 +489,21 @@ namespace IccCeDictation.Views
             }
         }
 
-        /// <summary>自动补层级用：老师正开着听写面板时让位，别的窗口压上来照旧提回。</summary>
+        /// <summary>自动补层级用：老师正开着听写窗口时让位，别的窗口压上来照旧提回。</summary>
         private static void PushUnlessPanelOpen(Window dialog)
         {
-            if (HostShell.PanelOpen) return;
+            if (YieldToPanel(dialog)) return;
             PushToTop(dialog);
+        }
+
+        /// <summary>
+        /// 听写窗口正开着（而且不是自己）→ 让位。老师此刻在面板上操作，
+        /// 大屏 / 其它插件窗口不该 0.7 秒后又盖回去。
+        /// </summary>
+        private static bool YieldToPanel(Window dialog)
+        {
+            var panel = DictationWindow;
+            return panel != null && panel.IsVisible && !ReferenceEquals(panel, dialog);
         }
 
         private static void PushToTop(Window dialog)
@@ -550,6 +598,44 @@ namespace IccCeDictation.Views
         #region 句柄
 
         /// <summary>
+        /// 宿主主窗口的 HWND。插件和宿主跑在同一个进程里，所以进程主窗口就是宿主主窗口；
+        /// 进程主窗口还没建出来时（插件初始化早期）退回 Application.MainWindow。
+        /// </summary>
+        public static IntPtr HostHandle()
+        {
+            // 先认准认过的那个：Process.MainWindowHandle 在同一进程有多个顶层窗口时
+            // 并不保证指向宿主主窗口（自测时就指到过别的窗口），只当第一次的线索用。
+            if (_hostRoot != IntPtr.Zero && IsWindow(_hostRoot)) return _hostRoot;
+
+            try
+            {
+                var main = System.Diagnostics.Process.GetCurrentProcess().MainWindowHandle;
+                if (main != IntPtr.Zero && IsWindow(main)) return Remember(main);
+            }
+            catch (Exception)
+            {
+                // 往下退
+            }
+
+            try
+            {
+                var app = Application.Current;
+                var window = app == null ? null : app.MainWindow;
+                if (window != null && window.IsVisible)
+                {
+                    var handle = new WindowInteropHelper(window).Handle;
+                    if (handle != IntPtr.Zero) return Remember(handle);
+                }
+            }
+            catch (Exception)
+            {
+                // 宿主没设 MainWindow，交给调用方处理
+            }
+
+            return IntPtr.Zero;
+        }
+
+        /// <summary>
         /// 宿主**顶层主窗口**的 HWND。面板挂在 Popup 里时，面板自己的 HWND 是那个浮层，
         /// 不能拿来当 Owner（浮层一关就带走插件的窗口，浮层一弹又压住插件的窗口）。
         /// 顺着 owner 链一路往上找，找不到再退回 Application.MainWindow。
@@ -588,10 +674,13 @@ namespace IccCeDictation.Views
                 // 宿主没设 MainWindow，退回缓存
             }
 
-            // 控件这会儿已经离开视觉树了（比如先把听写弹层关掉再开大屏）：用上次认准的那个
+            // 控件这会儿已经离开视觉树了（比如先把听写面板收起来再开大屏）：用上次认准的那个。
+            // 控件还在的时候一定要用它自己的顶层窗口——以前这里无条件先返回缓存，
+            // 传入的句柄恰好就是宿主主窗口时就会拿到「上一次运行/上一个场景」的旧窗口。
+            if (hwnd != IntPtr.Zero) return Remember(hwnd);
             if (_hostRoot != IntPtr.Zero && IsWindow(_hostRoot)) return _hostRoot;
 
-            return hwnd;
+            return IntPtr.Zero;
         }
 
         /// <summary>
