@@ -50,6 +50,9 @@ namespace IccCeDictation.Views
         /// <summary>当前还开着的插件窗口，宿主退出时统一收掉。</summary>
         private static readonly List<Window> Live = new List<Window>();
 
+        /// <summary>宿主进程号（和插件同进程）：只有本进程的窗口压上来才去抢层级。</summary>
+        private static readonly uint HostProcessId = ResolveHostProcessId();
+
         [StructLayout(LayoutKind.Sequential)]
         private struct POINT
         {
@@ -93,6 +96,21 @@ namespace IccCeDictation.Views
 
         [DllImport("user32.dll")]
         private static extern bool GetWindowRect(IntPtr hWnd, out RECT rect);
+
+        [DllImport("user32.dll")]
+        private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
+
+        private static uint ResolveHostProcessId()
+        {
+            try
+            {
+                return (uint)System.Diagnostics.Process.GetCurrentProcess().Id;
+            }
+            catch (Exception)
+            {
+                return 0;
+            }
+        }
 
         #region 对外入口
 
@@ -334,7 +352,11 @@ namespace IccCeDictation.Views
             timer.Start();
         }
 
-        /// <summary>窗口中心点被别的顶层窗口占了 = 被压住了。</summary>
+        /// <summary>
+        /// 窗口中心点被**本进程自己的**顶层窗口占了 = 被主界面压住了，该提回来。
+        /// 别的程序的窗口（PPT 放映、浏览器全屏……）压上来就让它压着——那不是「抢窗口」，
+        /// 是老师真的切到别的软件去了，去抢反而会在屏幕上打乒乓。
+        /// </summary>
         private static bool IsCovered(Window dialog)
         {
             try
@@ -354,7 +376,12 @@ namespace IccCeDictation.Views
 
                 if (hit == IntPtr.Zero) return false;
 
-                return GetAncestor(hit, GaRoot) != hwnd;
+                var root = GetAncestor(hit, GaRoot);
+                if (root == hwnd) return false;
+
+                uint processId;
+                GetWindowThreadProcessId(root, out processId);
+                return processId == HostProcessId;
             }
             catch (Exception)
             {
