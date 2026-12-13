@@ -1,12 +1,41 @@
 # 听写助手 · ICC-CE 插件
 
 语文 / 英语课堂听写插件，为 [ICC-CE（InkCanvasForClass）](https://docs.iccce.ink/cn/dev/plugin/overview) 开发。
-主界面工具栏上多一个「听写」按钮，点开是**独立的听写窗口**（自带标题条、可拖动缩放、默认钉在最上层，
-主界面怎么置顶都压不住它），关掉只是收起、进度留着。
-窗口里能报听写：本地语音合成朗读、分学科词库、
-**像插件市场一样的词库源**、随机顺序、docx / txt 一键导入、可选是否在屏幕上显示文字。
+工具栏上多一个「听写」按钮，点开是**独立的听写窗口**：本地语音合成念词、分学科词库、
+像插件市场一样可切换的词库源、大屏准备 / 跟读投影、docx / txt 一键导入、结束后按报读顺序导出 txt。
 
-![面板](docs/images/panel-english.png)
+![听写窗口](docs/images/panel-english.png)
+
+---
+
+## 先看这里
+
+**这是一份「怎么用 + 怎么一起改」的入口。** 三件事按顺序放：
+
+| 你想做什么 | 去哪儿 |
+| --- | --- |
+| **装上用** | 插件市场搜「听写助手」，或把 `dist\IccCeDictation-net10.icpx` 丢进 `<ICC-CE>\PluginPackages\` 重启（[跳转](#安装)） |
+| **报 bug / 提需求 / 改代码** | 直接来插件仓库提 [Issue](https://github.com/qyq007/ICC-CE-Dictation/issues) 或 PR —— **这个插件欢迎任何人来完善**（[跳转](#参与完善欢迎pr)） |
+| **加词库、改词表** | 提 PR 到词库仓库 [Dictation-wordbank](https://github.com/qyq007/Dictation-wordbank)，合进去就自动进官方源（[跳转](#词库数据放在另一个仓库)） |
+
+### 参与完善：欢迎 PR
+
+插件不大，能改的地方很多，往下这些都缺人做：
+
+- **词库**：某本教材少一个单元、译义不准、多了脏词 —— 词库仓库提 PR 就行，不用碰代码
+- **新功能**：新的报读方式、导出格式（比如按错词重听）、更多 TTS 引擎的预设模板
+- **界面与小毛病**：高 DPI 下某处对不齐、某个窗口在特定分辨率下摆错位置
+- **兼容性**：ICC-CE 新版 API 变化、不同 Windows 版本上的语音 / 窗口层级差异
+- **文档**：README 里说不清的地方，直接改文字也算贡献
+
+流程很短：
+
+1. fork 本仓库，从 `main` 拉一个分支（`feat/xxx`、`fix/xxx`、`words/xxx`）
+2. 改完先跑一遍测试（见 [构建与测试](#构建与测试)），逻辑改动请补 `tests/ParserTests` 的断言
+3. 提 PR 说清「为什么改」「怎么验证的」，附一张界面截图最好
+4. 小而专注的 PR 合并最快；一次塞进五个不相关改动会被要求拆开
+
+> 只改词库内容的 PR 请提到词库仓库，那边有自动校验 + 自动合并，比插件仓库快得多。
 
 ---
 
@@ -45,14 +74,46 @@
 ## 环境要求
 
 - Windows 10 / 11
-- ICC-CE **1.8.x**（.NET 10）
-- 若使用 ICC-CE 1.7.x（.NET 6），构建时加 `-p:IccTfm=net6`，见下文
+- ICC-CE **1.8.x**（.NET 10）→ 用 `net10` 包
+- ICC-CE **1.7.x**（.NET 6）→ 用 `net6` 包（构建时加 `-p:IccTfm=net6`）
 
 > 插件与宿主同进程运行，**必须**与宿主的大版本一致，否则不会加载。
+> 两个包同一份源码，只有目标框架和 `MinHostVersion` 不同（`pack.ps1` 会自动改）。
 
 ---
 
-## 构建
+## 安装
+
+### 方式一：插件市场（推荐）
+
+ICC-CE 主界面 → 插件市场 → 搜「听写助手」→ 安装。
+
+市场里的条目维护在插件索引仓库 [qyq007/PluginIndex](https://github.com/qyq007/PluginIndex)，
+对应文件 [`index/plugins/com.iccce.dictation.yml`](https://github.com/qyq007/PluginIndex/blob/main/index/plugins/com.iccce.dictation.yml)；
+下载地址指向本仓库 Release 里的 `com.iccce.dictation.icpx`。
+
+> 你的市场里搜不到、或者版本比这里旧：说明索引还没同步，用方式二装即可。
+
+### 方式二：手动装 `.icpx`
+
+1. 下载 Release 里的 `com.iccce.dictation.icpx`（或本地构建出的 `dist\IccCeDictation-net10.icpx`）
+2. 丢进 `<ICC-CE 目录>\PluginPackages\`，重启主程序
+
+### 方式三：解包放目录
+
+把包内三个文件复制到 `<ICC-CE 目录>\Plugins\com.iccce.dictation\`，重启主程序：
+
+```
+manifest.json
+IccCeDictation.dll
+IccCeDictation.deps.json
+```
+
+重启后浮动工具栏会出现「听写」按钮（图标是蓝色声波柱）。
+
+---
+
+## 构建与测试
 
 ```powershell
 cd E:\Documents\GitHub\ICC-CE-Dictation
@@ -80,20 +141,36 @@ IccCeDictation.deps.json
 
 （`.icpx` 里多一个文件都可能被宿主校验拒绝，所以没有启用 SDK 自带的整目录打包。）
 
-## 安装
+测试：
 
-二选一：
+```powershell
+# 逻辑测试（249 项断言，无 UI 依赖）
+dotnet run --project tests/ParserTests
 
-1. 把 `dist\IccCeDictation-net10.icpx` 放进 `<ICC-CE 目录>\PluginPackages\`，重启主程序
-2. 把上面三个文件复制到 `<ICC-CE 目录>\Plugins\com.iccce.dictation\`，重启主程序
+# 预览某个 docx / txt 会解析成什么
+dotnet run --project tests/ParserTests -- "samples\示例词表.docx"
 
-重启后浮动工具栏会出现「听写」按钮（图标是蓝色声波柱）。
+# 探测一个词库源（排查老师那边的源为什么载不进来）
+dotnet run --project tests/ParserTests -- --source "https://你的域名/index.json"
+dotnet run --project tests/ParserTests -- --source "D:\共享词库" --refresh
+
+# 语音 + 面板渲染（输出 PNG 到 bin\...\shots\，74 项）
+dotnet run --project tests/UiSmoke
+
+# 宿主控件集成（ToolbarImageButton / 听写独立窗口）
+dotnet run --project tests/HostUiSmoke
+
+# 对话框层级（真开窗口，查 Owner 与 Z 序；需要有桌面会话）
+dotnet run --project tests/DialogSmoke
+```
+
+改代码前请至少让 `ParserTests` 全绿；动窗口 / 层级相关的东西，把 `DialogSmoke`、`HostUiSmoke` 也跑一遍。
 
 ---
 
 ## 使用
 
-1. 点工具栏「听写」，弹出面板
+1. 点工具栏「听写」，弹出窗口
 2. 选学科（英语 / 语文）
 3. 选「源」→ 选「词库」。第一次用会看到内置示例词库；没有配置官方源时用本地文件即可
 4. 决定「显示」档位与「报读」方式（词库里写了就自动套用）
@@ -115,6 +192,7 @@ IccCeDictation.deps.json
 | 显示 | `文字` / `文字+释义` / `仅释义` / `不显示` |
 | 语速 | −10 慢 ~ +10 快 |
 | 语音 | 当前语言的可用语音，可「试听」 |
+| TTS 引擎… | 切换系统语音 / 外部 TTS 程序（见 [语音](#语音)） |
 | 打开词库文件夹 | 直达配置目录，方便手工编辑 json |
 | 结束后导出 txt | 勾上后，一轮听写结束自动按报读顺序导出 |
 | 大屏 / 跟读… | 打开投影窗口（准备 / 跟读两种模式） |
@@ -141,6 +219,8 @@ IccCeDictation.deps.json
 | 翻页 | 准备模式页脚 `上一页` / `下一页`，或 `PageUp` / `PageDown`、鼠标滚轮；`Home` / `End` 跳第一个 / 最后一个词 |
 | 键盘 | `←` `→` 上/下一个（会带着翻页），`空格` 开始/暂停跟读，`F11` 全屏，`Esc` 退全屏 / 关窗 |
 
+![大屏 · 准备](docs/images/bigscreen-prepare.png)
+
 ### 默写结束后导出
 
 - 勾上「结束后导出 txt」（默认开），一轮走完自动写一份；也可随时点「导出本次 txt」
@@ -160,6 +240,10 @@ IccCeDictation.deps.json
 
 - 抬头会写清这次用的词库 json 从哪儿来：「来源」是 json 地址（远程链接，或本地词库的绝对路径），
   「索引」是它所属的词库源 `index.json`；本地词库 / 不重复时自动省掉对应那行
+
+---
+
+## 词库
 
 ### 词库 JSON
 
@@ -195,8 +279,6 @@ IccCeDictation.deps.json
 
 ![JSON 生成器](docs/images/generator.png)
 
-![词库源管理](docs/images/source-manager.png)
-
 ### 做一个词库源
 
 ```
@@ -225,7 +307,7 @@ IccCeDictation.deps.json
 `settings` 是这个源所有词库的默认值，词库自己的 `settings` 可以覆盖它。
 `base` 可选，用来把相对地址指到别的根（官方慢速源的索引放在 Release 里，就靠它指到 raw）。
 
-官方两个源的内容完全一样，只是取数路径不同：快速访问走作者的虚拟主机镜像站（手动上传），
+官方两个源的内容完全一样，只是取数路径不同：快速访问走作者自建的虚拟主机镜像站（手动上传），
 慢速访问直接读词库仓库 Release 里的索引。地址在
 `src/IccCeDictation/Services/OfficialSources.cs` 顶部改（`MirrorRoot` / `SlowIndexUrl`），
 改完重新打包；用户在界面上改不动它。
@@ -234,29 +316,15 @@ IccCeDictation.deps.json
 插件用 `Services/MirrorGuard.cs` 把那段页面的 AES 解出 `__test` cookie 再取一次，用户无感；
 算不出来时只影响快速源，慢速源照常可用。
 
-词库数据放在独立仓库 **[Dictation-wordbank](https://github.com/qyq007/Dictation-wordbank)**：
-加词库、提 PR、自动审批、索引发布、镜像包上传一整套见
-**[docs/词库仓库.md](docs/词库仓库.md)**。
+![词库源管理](docs/images/source-manager.png)
 
----
+### 词库数据放在另一个仓库
 
-## 数据与配置位置
+词库数据不在本仓库，在 **[Dictation-wordbank](https://github.com/qyq007/Dictation-wordbank)**：
+那边管 `wordbanks/`、索引脚本、PR 自动审批和镜像包，本仓库只负责读它的索引。
 
-```
-<ICC-CE 目录>\PluginConfigs\com.iccce.dictation\
-├─ dictation.settings.json   设置（学科、源、词库、语音、语速、开关状态）
-├─ words\                    本地词库 / 导入的词库
-│  ├─ english.json           示例（首次运行生成）
-│  └─ chinese.json
-├─ sources\                  源索引与词库缓存
-│  ├─ official-fast\
-│  ├─ official-slow\
-│  └─ user-xxxxxxxx\
-└─ exports\                  每轮听写导出的 txt（按报读顺序）
-```
-
-实际路径由宿主通过 `PluginConfigFolder` 提供，插件启动时会把它写进 `PluginLogs\` 的日志里，
-排查时可以直接看日志。
+拆开的原因是两边节奏不一样：插件发版看代码，词库改一个词就该立刻生效。
+**只加词 / 改译义的改动请提到词库仓库**，那边 PR 会自动校验并自动合并，不用等发版。
 
 ---
 
@@ -306,6 +374,8 @@ piper 这类「从标准输入读文本」的程序，参数模板写不了管�
 
 **配置可导入导出**：抽屉底部的「导出配置…」会生成一个 `tts-profile.json`（引擎、程序、模板、格式、超时、语音名），
 发给同事或拷到别的电脑上「导入配置…」就能直接用。外部引擎没填程序时会自动退回系统语音，不会一读就报错。
+
+![TTS 引擎](docs/images/panel-tts.png)
 
 ---
 
@@ -367,7 +437,7 @@ SDK 不暴露 `MainWindow`，往工具栏放东西只有 `RegisterToolbarItem` �
 ICC-CE-Dictation/
 ├─ src/IccCeDictation/
 │  ├─ IccCeDictation.csproj      目标框架 / SDK 引用 / 打包开关
-│  ├─ manifest.json              插件清单（Id、入口 dll、API 版本、权限）
+│  ├─ manifest.json              插件清单（Id、入口 dll、API 版本、作者、权限）
 │  ├─ DictationPlugin.cs         入口：注册工具栏项、按钮点击 → 独立窗口
 │  ├─ Models/
 │  │  ├─ WordEntry.cs            词条 + 拼读 / 多段报读
@@ -405,31 +475,27 @@ ICC-CE-Dictation/
    └─ DialogSmoke/               真开窗口查 Owner 与 Z 序，确认对话框不被面板挡住
 ```
 
-词库数据不在本仓库，在 **[Dictation-wordbank](https://github.com/qyq007/Dictation-wordbank)**：
-那边管 `wordbanks/`、索引脚本、PR 自动审批和镜像包，本仓库只负责读它的索引。
+---
 
-## 测试
+## 数据与配置位置
 
-```powershell
-# 逻辑测试（220 项）
-dotnet run --project tests/ParserTests
-
-# 预览某个 docx / txt 会解析成什么
-dotnet run --project tests/ParserTests -- "samples\示例词表.docx"
-
-# 探测一个词库源（排查老师那边的源为什么载不进来）
-dotnet run --project tests/ParserTests -- --source "https://你的域名/index.json"
-dotnet run --project tests/ParserTests -- --source "D:\共享词库" --refresh
-
-# 语音 + 面板渲染（输出 PNG 到 bin\...\shots\）
-dotnet run --project tests/UiSmoke
-
-# 宿主控件集成（ToolbarImageButton / 听写独立窗口）
-dotnet run --project tests/HostUiSmoke
-
-# 对话框层级（真开窗口，查 Owner 与 Z 序；需要有桌面会话）
-dotnet run --project tests/DialogSmoke
 ```
+<ICC-CE 目录>\PluginConfigs\com.iccce.dictation\
+├─ dictation.settings.json   设置（学科、源、词库、语音、语速、开关状态）
+├─ words\                    本地词库 / 导入的词库
+│  ├─ english.json           示例（首次运行生成）
+│  └─ chinese.json
+├─ sources\                  源索引与词库缓存
+│  ├─ official-fast\
+│  ├─ official-slow\
+│  └─ user-xxxxxxxx\
+└─ exports\                  每轮听写导出的 txt（按报读顺序）
+```
+
+实际路径由宿主通过 `PluginConfigFolder` 提供，插件启动时会把它写进 `PluginLogs\` 的日志里，
+排查时可以直接看日志。
+
+---
 
 ## 已知限制
 
@@ -438,3 +504,12 @@ dotnet run --project tests/DialogSmoke
 - 听写窗口默认摆在屏幕右侧，换显示器 / 拔投影后会重新摆位（记住的位置只在还落在桌面里时沿用）
 - 源索引没有增量更新：判断是否有新版靠手动「刷新」
 - 弹窗关闭后再打开会保留上次进度（这是有意的，方便课中被打断后继续）
+
+---
+
+## 作者与许可
+
+- 作者：**qyq007** · [github.com/qyq007](https://github.com/qyq007)
+- 仓库：[ICC-CE-Dictation](https://github.com/qyq007/ICC-CE-Dictation) ｜ 词库：[Dictation-wordbank](https://github.com/qyq007/Dictation-wordbank) ｜ 插件索引：[PluginIndex](https://github.com/qyq007/PluginIndex)
+- 许可证：MIT（见 [LICENSE](LICENSE)）
+- 用着有问题、或者想加东西：提 [Issue](https://github.com/qyq007/ICC-CE-Dictation/issues)，或者直接 [提 PR](#参与完善欢迎pr)
