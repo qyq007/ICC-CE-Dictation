@@ -14,7 +14,7 @@
 
 | 你想做什么 | 去哪儿 |
 | --- | --- |
-| **装上用** | 插件市场搜「听写助手」，或把 `dist\IccCeDictation-net10.icpx` 丢进 `<ICC-CE>\PluginPackages\` 重启（[跳转](#安装)） |
+| **装上用** | 插件市场搜「听写助手」，或把 `dist\com.iccce.dictation.icpx` 丢进 `<ICC-CE>\PluginPackages\` 重启（[跳转](#安装)） |
 | **报 bug / 提需求 / 改代码** | 直接来插件仓库提 [Issue](https://github.com/qyq007/ICC-CE-Dictation/issues) 或 PR —— **这个插件欢迎任何人来完善**（[跳转](#参与完善欢迎pr)） |
 | **加词库、改词表** | 提 PR 到词库仓库 [Dictation-wordbank](https://github.com/qyq007/Dictation-wordbank)，合进去就自动进官方源（[跳转](#词库数据放在另一个仓库)） |
 
